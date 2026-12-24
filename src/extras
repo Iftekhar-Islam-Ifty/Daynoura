@@ -1,0 +1,33 @@
+let guided=0,setupDraft,seenHour=new Date().getHours(),lastStamp=Date.now()-60000
+function setup(i=0){
+if(!i)setupDraft={...db}
+let d=setupDraft
+guided=i
+let steps=[['Your name',field('name','How should Glow greet you?',d.name,'text','maxlength=24 autofocus')],['Pick your view',scenes.map((s,j)=>btn(`<div style="font-size:23px">${['❄','✦','✿','◉','❀'][j]}</div>${s}`,`setupDraft.scene=${j};setup(1)`,d.scene===j?'primary':'')).join('')+'<p>Colour</p>'+themes.map((s,j)=>btn(`<span style="color:${acc[j]}">Aa</span> ${s}`,`setupDraft.theme=${j};setup(1)`,d.theme===j?'active':'mini')).join('')],['Planner appearance',`<label>Mode<select name="dark">${opts(['Light','Dark'],+d.dark)}</select></label>`],['Daylight',`<label>Time of day<select name="light">${opts(['Automatic','Day','Sunset','Night'],d.light)}</select></label>`],['Meadow companion',`<label>Choose a friend<select name="pet">${opts(['Bunny','Frog','Cat'],d.pet)}</select></label>`],['Water',field('water','Glasses per day',d.water,'number','min=1 max=32 required')],['Sleep',field('sleep','Hours per night',d.sleep,'number','min=1 max=12 step=.25 required')],['Movement',`<label><input name="motion" type="checkbox" ${d.motion?'checked':''}> Animate your landscape</label>`],['Welcome back',`<label><input name="launch" type="checkbox" ${d.launch?'checked':''}> Show the year wheel on launch</label>`]]
+let [t,s]=steps[i]
+popup(t,`<form id="guide"><small>${i+1} of 9</small>${bar((i+1)*100/9)}<div style="margin:18px 0">${s}</div><div class="row">${i?btn('Back',`setup(${i-1})`):''}${btn('Skip','closePop()','plain')}<button class="primary">${i===8?'Open planner':'Continue'}</button></div></form>`,i===1)
+$('guide').onsubmit=e=>{e.preventDefault();let f=e.target;for(let [n,v] of new FormData(f)){d[n]=n==='name'?v:n==='dark'?!!+v:+v}if(i===7)d.motion=f.elements.motion.checked;if(i===8){d.launch=f.elements.launch.checked;db=d;save();go(d.launch?'Index':'Today')}else setup(i+1)}
+}
+function reminders(){
+let now=new Date(),stamp=+now
+if(now.getHours()!==seenHour){seenHour=now.getHours();if($('art')){$('#sky'.slice(1)).querySelector('h1').textContent='Good '+(seenHour<12?'morning':seenHour<18?'afternoon':'evening')+(db.name?', '+db.name:'');startArt()}}
+let due=db.items.filter(x=>{let t=Date.parse(x.date+'T'+x.time);return !x.checked&&x.time&&t>lastStamp&&t<=stamp&&t>=stamp-3600000})
+lastStamp=stamp
+if(due.length){$('remind').hidden=false;$('remindText').textContent=due.map(x=>x.time+' · '+x.name).join('   /   ')}
+}
+setInterval(reminders,10000)
+function searchAll(q=''){let s=q.trim().toLowerCase(),a=db.items.filter(x=>(x.name+' '+x.note+' '+x.tag).toLowerCase().includes(s)),j=Object.keys(db.days).filter(k=>{let x=read(k);return [x.memory,x.note,x.grateful].some(t=>t&&t.toLowerCase().includes(s))})
+$('results').innerHTML=a.map(x=>`<p>${btn(esc(x.name),`edit('${x.kind}','${x.id}')`)} <small>${x.kind} · ${x.date}</small></p>`).join('')+j.map(k=>`<p>${btn('Journal · '+k,`go('Journal','${k}')`)}</p>`).join('')||'<p>No entries found</p>'}
+function findAll(){popup('Search planner','<input type="search" placeholder="Search entries and journals" style="width:100%" autofocus oninput="searchAll(value)"><div id="results"></div>');searchAll()}
+function extraValid(d){
+let types=['Tasks','Events','Goals','Projects','Dreams','Important dates','Meals','Groceries','Workouts','Self care','Library','Notebook'],str=v=>v==null||typeof v==='string'
+return !Array.isArray(d.days)&&!Array.isArray(d.reviews)&&typeof d.reviews==='object'&&d.items.every(x=>types.includes(x.kind)&&(!x.time||/^\d\d:\d\d$/.test(x.time))&&str(x.tag)&&str(x.unit)&&Number.isFinite(x.rate)&&x.rate>=1&&typeof x.id==='string')&&d.habits.every(x=>typeof x.id==='string'&&str(x.type))&&Object.values(d.days).every(x=>[x.grateful,x.memory,x.affirm].every(str)&&(!x.breaths||Number.isInteger(x.breaths))&&(!x.energy||Number.isFinite(x.energy)))&&Object.values(d.reviews).every(x=>x&&typeof x==='object')&&['dark','motion','launch'].every(n=>typeof d[n]==='boolean')&&d.light>=0&&d.light<=3&&d.pet>=0&&d.pet<=2
+}
+function gallery(){return `<div class="three">${items('Dreams').map((x,i)=>`<article style="background:linear-gradient(140deg,color-mix(in srgb,${colors[i%8]} 32%,var(--card)),var(--card))"><div style="font-size:44px;text-align:center">${['☀','✈','♡','✧','☾','⚘'][i%6]}</div>${entry(x)}${btn('Make a goal',`goalFrom('${x.id}')`,'mini')}</article>`).join('')}</div>`}
+function goalFrom(id){let x=byId(id);edit('Goals');$('editor').elements.name.value=x.name;$('editor').elements.note.value=x.note}
+function duck(){return `<svg width="48" height="46" viewBox="0 0 50 46"><ellipse cx="24" cy="33" rx="21" ry="11" fill="#ffca51"/><ellipse cx="19" cy="34" rx="11" ry="6" fill="#f4a53b"/><circle cx="31" cy="19" r="13" fill="#ffdb64"/><ellipse cx="43" cy="23" rx="6" ry="3" fill="#ef8543"/><circle cx="35" cy="18" r="2" fill="#373043"/><circle cx="29" cy="22" r="3" fill="#f3ac69"/><path d="M17 14 Q24 -4 41 11Z" fill="#58aed9"/><rect x="16" y="10" width="27" height="5" rx="3" fill="#82d6f3"/><circle cx="26" cy="4" r="3" fill="white"/></svg>`}
+function stats(){let n=0,k=num(date)?date:add(date,-1);while(db.days[k]&&num(k)){n++;k=add(k,-1)}return n+' d · ✧ '+xp(date)+' XP'}
+function taskSummary(){let a=tasks(date);return a.length?`<div style="max-width:185px;font-size:12px">${complete(a)} / ${a.length} tasks ${bar(pct(complete(a),a.length))}</div>`:''}
+function intro(){return `<div class="introGlow">${items('Dreams').concat(items('Goals'),items('Tasks')).slice(0,7).map((x,i)=>`<span style="left:${8+i*12}%;top:${10+(i*37)%74}%">${esc(x.name)}</span>`).join('')}</div>`}
+function fullTasks(){return card('Tasks',items('Tasks').filter(x=>!x.checked).sort((a,b)=>a.date.localeCompare(b.date)),'Open tasks')}
+

@@ -1,0 +1,12 @@
+{
+  "name": "glow-planner-offline",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Offline personal planner with animated scenes",
+  "scripts": {
+    "build": "node build.cjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

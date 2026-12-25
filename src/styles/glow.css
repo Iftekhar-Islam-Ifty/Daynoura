@@ -120,11 +120,18 @@ th:first-child,td:first-child{text-align:left}
 .auth-wrap{max-width:460px;margin:28px auto;padding:0 12px}
 .landing-wrap{max-width:1120px;margin:0 auto}
 .landing-nav{display:flex;justify-content:space-between;align-items:center;padding:8px 0 18px;flex-wrap:wrap;gap:10px}
-.landing-hero{min-height:clamp(310px,34vw,420px)}
+.brand-lockup{cursor:pointer;display:block}
+.brand-lockup .logo{padding:0;line-height:1.1}
+.brand-slogan{font:italic 11.5px/1.35 Georgia,serif;color:var(--dim);letter-spacing:.01em;margin-top:3px;width:auto;text-align:left}
+#side .brand-lockup{padding:0 8px 12px}
+#side .brand-lockup .logo{font-size:25px}
+#side .brand-slogan{display:block;font-size:11px;color:var(--dim);width:auto;text-align:left;margin-top:3px}
+.landing-hero{min-height:clamp(320px,34vw,430px)}
 .landing-hero #sky{display:flex;flex-direction:column;justify-content:center;padding:34px 36px;background:linear-gradient(120deg,#081535bb,#08153533 65%)}
-.landing-hero h1{font-size:clamp(30px,3.6vw,54px);max-width:680px}
-.landing-hero p{max-width:560px;font-size:15px;opacity:.94}
-.landing-actions{margin-top:16px;pointer-events:auto}
+.landing-hero h1{font-size:clamp(38px,4.8vw,62px);line-height:1.08;max-width:680px;margin:0}
+.landing-hero .hero-slogan{font:italic clamp(19px,2.1vw,26px)/1.28 Georgia,serif;color:#fff;margin:6px 0 12px;max-width:560px;opacity:.96}
+.landing-hero .hero-desc{max-width:560px;font-size:clamp(14px,1.15vw,15.5px);line-height:1.5;opacity:.9;margin:0}
+.landing-actions{margin-top:18px;pointer-events:auto}
 .landing-actions .primary{background:var(--accent);color:var(--bg);border-color:transparent}
 .notice{background:var(--soft);border:var(--line);border-left:3px solid var(--accent);border-radius:12px;padding:12px 14px;margin:12px 0;font-size:13px}
 .notice.err{border-left-color:#c9505e;background:#c9505e1a}
@@ -171,8 +178,10 @@ th:first-child,td:first-child{text-align:left}
   #sky .row{gap:3px}
   #sky select{padding:4px;font-size:12px}
   #sky p{font-size:11px;margin:3px 0}
-  .landing-hero #sky{padding:20px}
-  .landing-hero h1{white-space:normal}
+  .landing-hero #sky{padding:22px 20px}
+  .landing-hero h1{font-size:34px;white-space:normal}
+  .landing-hero .hero-slogan{font-size:17px;margin:5px 0 10px}
+  .landing-hero .hero-desc{font-size:13px;line-height:1.45;margin:0}
   section{height:300px}
   header h2{font-size:21px}
   header .flex{gap:5px}

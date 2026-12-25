@@ -430,7 +430,7 @@ function render() {
   day = db.days[date] ??= emptyDay();
 
   $('side').innerHTML =
-    `<b class="logo" onclick="go('Index')">✧ Daynoura</b>` +
+    `<div class="brand-lockup" onclick="go('Index')"><b class="logo">Daynoura ✧</b><div class="brand-slogan">Light for your daily rhythm.</div></div>` +
     btn('⌕　Search', 'findAll()') +
     Object.entries(groups)
       .map(
@@ -520,7 +520,7 @@ function landingPage() {
   return `
     <div class="landing-wrap">
       <div class="landing-nav">
-        <b class="logo" style="padding:0">✧ Daynoura</b>
+        <b class="logo" style="padding:0">Daynoura ✧</b>
         <div class="flex">
           ${btn(db.dark ? '☼ Light' : '☾ Dark', 'toggleDark()', 'mini')}
           ${btn('Log in', "go('Login')", 'mini')}
@@ -533,8 +533,9 @@ function landingPage() {
       <section class="landing-hero">
         <canvas id="art"></canvas>
         <div id="sky">
-          <h1>Light for your daily rhythm.</h1>
-          <p>Track habits, water, sleep, journal notes, goals, dreams, and reading offline-first — with optional encrypted-in-transit Supabase cloud sync protected by Row Level Security.</p>
+          <h1>Daynoura</h1>
+          <p class="hero-slogan">Light for your daily rhythm.</p>
+          <p class="hero-desc">Track habits, water, sleep, journal notes, goals, dreams, and reading offline-first — with optional encrypted-in-transit Supabase cloud sync protected by Row Level Security.</p>
           <div class="flex landing-actions">
             ${btn('Create free account', "go('Signup')", 'primary')}
             ${btn('Log in', "go('Login')")}
@@ -583,7 +584,7 @@ function loginPage() {
   return `
     <div class="auth-wrap">
       <div class="row" style="margin-bottom:14px">
-        <b class="logo" style="padding:0" onclick="go('Landing')">✧ Daynoura</b>
+        <div class="brand-lockup" onclick="go('Landing')"><b class="logo">Daynoura ✧</b><div class="brand-slogan">Light for your daily rhythm.</div></div>
         ${btn('← Back', "go('Landing')", 'mini')}
       </div>
       <article>
@@ -615,7 +616,7 @@ function signupPage() {
   return `
     <div class="auth-wrap">
       <div class="row" style="margin-bottom:14px">
-        <b class="logo" style="padding:0" onclick="go('Landing')">✧ Daynoura</b>
+        <div class="brand-lockup" onclick="go('Landing')"><b class="logo">Daynoura ✧</b><div class="brand-slogan">Light for your daily rhythm.</div></div>
         ${btn('← Back', "go('Landing')", 'mini')}
       </div>
       <article>
@@ -660,7 +661,7 @@ function forgotPasswordPage() {
   return `
     <div class="auth-wrap">
       <div class="row" style="margin-bottom:14px">
-        <b class="logo" style="padding:0" onclick="go('Landing')">✧ Daynoura</b>
+        <div class="brand-lockup" onclick="go('Landing')"><b class="logo">Daynoura ✧</b><div class="brand-slogan">Light for your daily rhythm.</div></div>
         ${btn('← Back', "go('Login')", 'mini')}
       </div>
       <article>

@@ -2,7 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;1,9..144,400&display=swap" rel="stylesheet">
   <meta name="description" content="Plan your days, track habits, water, sleep, moods, goals, and journal offline-first with calm animated scenes in Daynoura.">
   <meta name="robots" content="index, follow">
   <link rel="canonical" href="https://daynoura.vercel.app/">
@@ -39,6 +42,7 @@
     <p>Light for your daily rhythm. An offline-first personal planner with animated scenes, habits, water and sleep tracking, journal notes, goals, dreams, and optional private cloud sync.</p>
   </noscript>
   <aside id="side" aria-label="Planner navigation"></aside>
+  <div id="sideBackdrop" aria-hidden="true"></div>
   <main>
     <header id="topbar"></header>
     <div id="warn" hidden role="alert"></div>
@@ -48,6 +52,7 @@
     </div>
     <div id="page"></div>
   </main>
+  <nav id="bottomNav" aria-label="Quick navigation"></nav>
   <dialog id="modal"></dialog>
   <div hidden id="toast" role="status" aria-live="polite"></div>
   <script type="module" src="/src/main.js"></script>

@@ -1,4 +1,5 @@
 import './styles/glow.css';
+import { navIcon, SCENE_META, scenePreviewSvg, moodFaceSvg, orchardTreeSvg } from './lib/visuals.js';
 import {
   esc,
   safeDate,
@@ -124,9 +125,27 @@ let day = null;
 let failed = false;
 let noticeTimer = null;
 let frame = null;
+let artObserver = null;
 let breathEnd = 0;
+let breathMins = 1;
+let waterPouring = false;
+let waterPourTimer = null;
 let bookId = '';
 let previous = null;
+let settingsTab = 'Appearance';
+let habitFilter = 'all';
+let xpPopHabitId = '';
+let xpPopTimer = null;
+let habitTimerId = '';
+let habitTimerSecs = 600;
+let habitTimerRunning = false;
+let habitTimerInterval = null;
+let railCollapsed = false;
+try {
+  railCollapsed = localStorage.getItem('daynoura-rail') === '1';
+} catch {
+  railCollapsed = false;
+}
 
 // Auth & sync runtime state
 let currentSession = null;
@@ -240,7 +259,16 @@ function popup(name, html, big = false) {
   if (!m.open) m.showModal();
 }
 
+function clearHabitTimer() {
+  if (habitTimerInterval) {
+    clearInterval(habitTimerInterval);
+    habitTimerInterval = null;
+  }
+  habitTimerRunning = false;
+}
+
 function closePop() {
+  clearHabitTimer();
   const m = $('modal');
   if (m && m.open) m.close();
 }
@@ -337,7 +365,7 @@ function theme() {
 
 function go(v, k = date) {
   closePop();
-  $('side').classList.remove('open');
+  closeDrawer();
   // Protect planner views when signed out and not in explicit local guest mode
   if (!PUBLIC_VIEWS.has(v) && !isProtectedAccessAllowed()) {
     view = 'Landing';
@@ -385,6 +413,94 @@ function setScene(v) {
   commit();
 }
 
+function pickSceneFromModal(v) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n >= scenes.length) return;
+  db.scene = n;
+  closePop();
+  commit();
+}
+
+function setLight(v) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n > 3) return;
+  db.light = n;
+  commit();
+}
+
+function setMotion(checked) {
+  db.motion = Boolean(checked);
+  commit();
+}
+
+function setSettingsTab(tab) {
+  if (!['Appearance', 'Profile', 'Planner'].includes(tab)) return;
+  settingsTab = tab;
+  render();
+}
+
+function toggleRail() {
+  railCollapsed = !railCollapsed;
+  try {
+    localStorage.setItem('daynoura-rail', railCollapsed ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+  document.body.classList.toggle('rail-collapsed', railCollapsed);
+  const btnEl = $('railToggleBtn');
+  if (btnEl) {
+    btnEl.innerHTML = navIcon(railCollapsed ? 'Expand' : 'Collapse', 16);
+    btnEl.title = railCollapsed ? 'Expand sidebar' : 'Collapse sidebar';
+    btnEl.setAttribute('aria-label', btnEl.title);
+  }
+}
+
+function toggleDrawer() {
+  const open = $('side').classList.toggle('open');
+  $('sideBackdrop')?.classList.toggle('open', open);
+}
+
+function closeDrawer() {
+  $('side')?.classList.remove('open');
+  $('sideBackdrop')?.classList.remove('open');
+}
+
+function openScenePicker() {
+  const lightIcons = ['AutoLight', 'Sun', 'Sunset', 'Moon'];
+  const lightNames = ['Auto', 'Day', 'Sunset', 'Night'];
+  popup(
+    'Appearance & scene',
+    `<p class="dim" style="margin-top:-4px">Pick a living landscape and time of day.</p>
+     <div class="scene-grid">${scenes
+       .map((_, i) => {
+         const meta = SCENE_META[i];
+         const sel = db.scene === i;
+         return `<button type="button" class="scene-card ${sel ? 'selected' : ''}" onclick="pickSceneFromModal(${i})">
+           <div class="scene-thumb-wrap">${scenePreviewSvg(i)}${sel ? `<span class="scene-check">${navIcon('Check', 14)}</span>` : ''}</div>
+           <div class="scene-card-meta"><strong>${esc(meta.name)}</strong><span>${esc(meta.desc)}</span></div>
+         </button>`;
+       })
+       .join('')}</div>
+     <div class="light-seg">${lightNames
+       .map(
+         (lbl, i) =>
+           `<button type="button" class="${db.light === i ? 'selected' : ''}" onclick="setLight(${i});openScenePicker()">${navIcon(lightIcons[i], 18)}<span>${esc(lbl)}</span></button>`
+       )
+       .join('')}</div>
+     <div class="row">
+       ${btn(db.dark ? 'Switch to light mode' : 'Switch to dark mode', 'toggleDark();openScenePicker()', 'mini')}
+       ${btn('More themes', 'openAppearanceSettings()', 'primary mini')}
+     </div>`,
+    true
+  );
+}
+
+function openAppearanceSettings() {
+  closePop();
+  settingsTab = 'Appearance';
+  go('Customize');
+}
+
 function setLaunch(checked) {
   db.launch = Boolean(checked);
   save();
@@ -413,14 +529,22 @@ function weekstrip() {
 // ============================================================================
 function render() {
   cancelAnimationFrame(frame);
+  if (artObserver) {
+    artObserver.disconnect();
+    artObserver = null;
+  }
   theme();
 
   const isPublic = PUBLIC_VIEWS.has(view);
   document.body.classList.toggle('public-mode', isPublic);
+  document.body.classList.toggle('rail-collapsed', !isPublic && railCollapsed);
 
   if (isPublic) {
     $('side').innerHTML = '';
     $('topbar').innerHTML = '';
+    const bn = $('bottomNav');
+    if (bn) bn.innerHTML = '';
+    closeDrawer();
     $('page').innerHTML = renderPublicPage();
     if ($('art')) startArt();
     bindPublicHandlers();
@@ -430,48 +554,57 @@ function render() {
   day = db.days[date] ??= emptyDay();
 
   $('side').innerHTML =
-    `<div class="brand-lockup" onclick="go('Index')"><b class="logo">Daynoura ✧</b><div class="brand-slogan">Light for your daily rhythm.</div></div>` +
-    btn('⌕　Search', 'findAll()') +
+    `<div class="rail-head">
+      <div class="brand-lockup" onclick="go('Index')"><b class="logo">Daynoura ✧</b><div class="brand-slogan">Light for your daily rhythm.</div></div>
+      <button type="button" id="railToggleBtn" class="rail-toggle" onclick="toggleRail()" title="${railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-label="${railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}">${navIcon(railCollapsed ? 'Expand' : 'Collapse', 16)}</button>
+    </div>` +
+    `<button type="button" class="rail-search" onclick="findAll()" title="Search"><span class="nav-ico">${navIcon('Search', 17)}</span><span class="nav-lbl">Search</span></button>` +
     Object.entries(groups)
       .map(
         ([g, a]) =>
           `<small>${esc(g)}</small>` +
           a
             .map((v) =>
-              btn(
-                `<span>${symbols[nav.indexOf(v)] || '•'}</span>${esc(v)}`,
-                `go('${v}'${v === 'Today' ? ',today()' : ''})`,
-                v === view ? 'active' : ''
-              )
+              `<button type="button" class="${v === view ? 'active' : ''}" onclick="go('${v}'${v === 'Today' ? ',today()' : ''})" title="${esc(v)}"><span class="nav-ico">${navIcon(v, 18)}</span><span class="nav-lbl">${esc(v)}</span></button>`
             )
             .join('')
       )
       .join('') +
     (currentUser
-      ? `<small>Session</small>${btn('<span>↪</span>Log out', 'doLogout()')}`
-      : `<small>Cloud sync</small>${btn('<span>★</span>Sign in', "go('Login')")}`);
+      ? `<small>Session</small><button type="button" onclick="doLogout()" title="Log out"><span class="nav-ico">${navIcon('Logout', 18)}</span><span class="nav-lbl">Log out</span></button>`
+      : `<small>Cloud sync</small><button type="button" onclick="go('Login')" title="Sign in"><span class="nav-ico">${navIcon('Login', 18)}</span><span class="nav-lbl">Sign in</span></button>`);
 
   const syncText = formatSyncLabel(syncState);
   const syncClass = syncStatusClass(syncText);
 
   $('topbar').innerHTML = `
-    <div class="flex">
-      ${btn('☰', "$('side').classList.toggle('open')", '', 'Menu').replace('<button', '<button id="menu"')}
+    <div class="flex" style="flex-wrap:nowrap">
+      <button type="button" id="menu" class="icon-btn" onclick="toggleDrawer()" aria-label="Open menu">${navIcon('Menu', 18)}</button>
       <h2>${esc(view === 'Today' && date !== today() ? 'Day view' : view)}</h2>
     </div>
-    <div class="flex">
-      ${btn('‹', 'shift(-1)', '', 'Previous')}
+    <div class="date-nav">
+      <button type="button" onclick="shift(-1)" aria-label="Previous day">${navIcon('ChevronLeft', 16)}</button>
       <input aria-label="Date" type="date" value="${esc(date)}" min="1000-01-01" max="9999-12-31" onchange="if(value&&validity.valid)goCurrentView(value)">
-      ${btn('›', 'shift(1)', '', 'Next')}
-      ${btn('Today', "go('Today',today())")}
+      <button type="button" onclick="shift(1)" aria-label="Next day">${navIcon('ChevronRight', 16)}</button>
+      <button type="button" class="today-chip" onclick="go('Today',today())">Today</button>
     </div>
-    <div class="flex">
+    <div class="top-actions">
       <button type="button" id="syncPill" class="${esc(syncClass)}" onclick="go('Account')" title="View sync status & account">${esc(syncText)}</button>
-      <small id="xp">${esc(stats())}</small>
-      ${btn(db.dark ? '☼' : '☾', 'toggleDark()', '', 'Light / dark')}
-      ${btn('⚙', "go('Customize')", '', 'Customize')}
-      ${btn('＋ New', 'quick()', 'primary')}
+      <button type="button" class="icon-btn" onclick="toggleDark()" title="${db.dark ? 'Switch to light mode' : 'Switch to dark mode'}" aria-label="Toggle light and dark mode">${navIcon(db.dark ? 'Sun' : 'Moon', 17)}</button>
+      <button type="button" class="icon-btn" onclick="setSettingsTab('Appearance');go('Customize')" title="Appearance & settings" aria-label="Appearance and settings">${navIcon('Palette', 17)}</button>
+      <button type="button" id="desktopNewBtn" class="primary" onclick="quick()">${navIcon('Plus', 16)} New</button>
     </div>`;
+
+  const bn = $('bottomNav');
+  if (bn) {
+    const isCal = ['Week', 'Month', 'Year', 'Daily plan'].includes(view);
+    bn.innerHTML = `
+      <button type="button" class="${view === 'Today' ? 'bnav-active' : ''}" onclick="go('Today',today())">${navIcon('Today', 20)}<span>Today</span></button>
+      <button type="button" class="${isCal ? 'bnav-active' : ''}" onclick="go('Week')">${navIcon('Week', 20)}<span>Calendar</span></button>
+      <button type="button" class="bnav-plus" onclick="quick()" aria-label="Add new entry">${navIcon('Plus', 22)}</button>
+      <button type="button" class="${view === 'Library' ? 'bnav-active' : ''}" onclick="go('Library')">${navIcon('Library', 20)}<span>Library</span></button>
+      <button type="button" onclick="toggleDrawer()">${navIcon('More', 20)}<span>More</span></button>`;
+  }
 
   $('page').innerHTML = pages();
   if ($('art')) startArt();
@@ -488,7 +621,11 @@ function toggleDark() {
 document.addEventListener(
   'click',
   (e) => {
-    if (!e.target.closest('aside,#menu')) $('side').classList.remove('open');
+    if (e.target?.id === 'sideBackdrop') {
+      closeDrawer();
+      return;
+    }
+    if (!e.target.closest('aside,#menu,#bottomNav')) closeDrawer();
   },
   true
 );
@@ -1458,6 +1595,90 @@ function archive(rawId) {
   commit();
 }
 
+function setHabitFilter(f) {
+  if (!['all', 'todo', 'done'].includes(f)) return;
+  habitFilter = f;
+  render();
+}
+
+function formatCountdown(secs) {
+  const s = Math.max(0, Math.floor(secs));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function renderHabitTimerModal() {
+  const h = db.habits.find((x) => x.id === habitTimerId);
+  if (!h) return;
+  const presets = [1, 5, 10, 15, 25];
+  const isDone = done(h, day);
+  popup(
+    esc(h.name),
+    `<p class="dim center" style="margin:0">Focus timer for this habit</p>
+     <div class="timer-display" id="habitTimerClock">${formatCountdown(habitTimerSecs)}</div>
+     <div class="timer-chips">${presets
+       .map(
+         (m) =>
+           `<button type="button" class="${Math.round(habitTimerSecs / 60) === m && !habitTimerRunning ? 'tc-active' : ''}" onclick="setHabitTimerMins(${m})">${m}m</button>`
+       )
+       .join('')}</div>
+     <div class="row" style="justify-content:center;gap:10px">
+       <button type="button" id="habitTimerToggle" class="primary" onclick="toggleHabitTimer()">${navIcon(habitTimerRunning ? 'Pause' : 'Play', 15)} ${habitTimerRunning ? 'Pause' : 'Start'}</button>
+       <button type="button" onclick="completeHabitFromTimer('${safeId(h.id)}')">${isDone ? 'Completed' : 'Mark done (+10 XP)'}</button>
+     </div>`
+  );
+  $('modal').oncancel = () => clearHabitTimer();
+}
+
+function startHabitTimer(rawId) {
+  const id = safeId(rawId);
+  const h = db.habits.find((x) => x.id === id);
+  if (!h) return;
+  clearHabitTimer();
+  habitTimerId = id;
+  habitTimerSecs = 600;
+  habitTimerRunning = false;
+  renderHabitTimerModal();
+}
+
+function setHabitTimerMins(mins) {
+  const m = Math.max(1, Math.min(120, Number(mins) || 10));
+  clearHabitTimer();
+  habitTimerSecs = m * 60;
+  renderHabitTimerModal();
+}
+
+function toggleHabitTimer() {
+  if (habitTimerRunning) {
+    clearHabitTimer();
+    const btnEl = $('habitTimerToggle');
+    if (btnEl) btnEl.innerHTML = `${navIcon('Play', 15)} Start`;
+    return;
+  }
+  if (habitTimerSecs <= 0) habitTimerSecs = 600;
+  habitTimerRunning = true;
+  const btnEl = $('habitTimerToggle');
+  if (btnEl) btnEl.innerHTML = `${navIcon('Pause', 15)} Pause`;
+  habitTimerInterval = setInterval(() => {
+    habitTimerSecs = Math.max(0, habitTimerSecs - 1);
+    const clock = $('habitTimerClock');
+    if (clock) clock.textContent = formatCountdown(habitTimerSecs);
+    if (habitTimerSecs <= 0) {
+      clearHabitTimer();
+      const b = $('habitTimerToggle');
+      if (b) b.innerHTML = `${navIcon('Play', 15)} Start`;
+      toast('Timer finished — mark your habit done!');
+    }
+  }, 1000);
+}
+
+function completeHabitFromTimer(rawId) {
+  const id = safeId(rawId);
+  const h = db.habits.find((x) => x.id === id);
+  clearHabitTimer();
+  closePop();
+  if (h && !done(h, day)) flip(id);
+}
+
 function flip(rawId, k = date) {
   const id = safeId(rawId);
   const safeK = safeDate(k) ? k : date;
@@ -1469,27 +1690,92 @@ function flip(rawId, k = date) {
     $('note')?.focus();
     return;
   }
-  if (h.type === 'water') d.water = done(h, d) ? Math.max(0, db.water - 1) : db.water;
-  else if (h.type === 'sleep') d.sleep = done(h, d) ? null : db.sleep;
+  const wasDone = done(h, d);
+  if (h.type === 'water') d.water = wasDone ? Math.max(0, db.water - 1) : db.water;
+  else if (h.type === 'sleep') d.sleep = wasDone ? null : db.sleep;
   else d.done[id] = !d.done[id];
-  previous = done(h, d) ? id : null;
+  const nowDone = done(h, d);
+  previous = nowDone ? id : null;
+  if (!wasDone && nowDone) {
+    xpPopHabitId = id;
+    if (xpPopTimer) clearTimeout(xpPopTimer);
+    xpPopTimer = setTimeout(() => {
+      xpPopHabitId = '';
+    }, 1150);
+  } else {
+    xpPopHabitId = '';
+  }
   commit();
-  if (previous && num(safeK) === hab(safeK).length) toast('✦ All habits complete!');
+  if (!wasDone && nowDone) {
+    const xpBadge = $('heroXp')?.parentElement;
+    if (xpBadge) {
+      xpBadge.classList.remove('xp-bump');
+      void xpBadge.offsetWidth;
+      xpBadge.classList.add('xp-bump');
+    }
+  }
+  if (previous && num(safeK) === hab(safeK).length) toast('All habits complete for today!');
 }
 
 function habits() {
-  return `<article class="wide">${title(
-    db.scene === 2 ? 'Habit garden' : 'Habits',
-    `<div class="flex"><small>${num(date)} of ${hab(date).length} done</small>${link('Weekly tracker', 'Habits')}${btn('＋', 'habitEdit()', 'mini', 'New habit')}</div>`
-  )}<div class="habitgrid">${hab(date)
-    .map(
-      (h, i) => `<button type="button" class="habit ${done(h, day) ? 'on' : ''}" style="--tone:${colors[i % 8]}" onclick="flip('${safeId(h.id)}')" aria-pressed="${done(h, day)}">
-        <div class="flex"><i>${done(h, day) ? '✓' : ''}</i><small>${streak(h)} d</small></div>
-        <strong>${esc(h.name)}<br><small>${h.type === 'water' ? `${day.water} / ${db.water}` : h.type === 'sleep' ? `${day.sleep ?? '–'} h` : done(h, day) ? 'Done' : 'Open'}</small></strong>
-        <span class="token">${icons[db.scene]}</span>
-      </button>`
-    )
-    .join('')}</div></article>`;
+  const all = hab(date);
+  const doneItems = all.filter((h) => done(h, day));
+  const todoItems = all.filter((h) => !done(h, day));
+  const list = habitFilter === 'todo' ? todoItems : habitFilter === 'done' ? doneItems : all;
+
+  const statusText = (h, isDone) => {
+    if (h.type === 'water') return `${day.water} / ${db.water} glasses`;
+    if (h.type === 'sleep') return day.sleep != null ? `${day.sleep} h sleep` : 'Not logged';
+    if (h.type === 'journal') return isDone ? 'Written' : 'Open journal';
+    return isDone ? 'Done' : 'Not yet';
+  };
+
+  const bodyHtml = list.length
+    ? `<div class="habitgrid">${list
+        .map((h) => {
+          const i = all.indexOf(h);
+          const isDone = done(h, day);
+          const s = streak(h);
+          const safeHid = safeId(h.id);
+          const pop = xpPopHabitId === h.id && isDone ? '<span class="xp-pop">+10 XP</span>' : '';
+          return `<div class="habit-card ${isDone ? 'on' : ''}" style="--tone:${colors[i % colors.length]}" role="button" tabindex="0" aria-pressed="${isDone}" onclick="flip('${safeHid}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();flip('${safeHid}')}">
+            ${pop}
+            <div class="habit-card-top">
+              <div class="habit-meta-left">
+                <span class="habit-check" aria-hidden="true">${isDone ? navIcon('Check', 15) : ''}</span>
+                <span class="habit-streak">${navIcon('Flame', 12)}<span>${s}d</span></span>
+              </div>
+              <div class="habit-card-actions">
+                <button type="button" class="habit-mini-btn" onclick="event.stopPropagation();startHabitTimer('${safeHid}')" title="Start focus timer" aria-label="Start focus timer for ${esc(h.name)}">${navIcon('Play', 12)}</button>
+                <button type="button" class="habit-mini-btn" onclick="event.stopPropagation();habitEdit('${safeHid}')" title="Edit habit" aria-label="Edit ${esc(h.name)}">${navIcon('More', 14)}</button>
+              </div>
+            </div>
+            <div class="habit-card-body">
+              <span class="habit-title">${esc(h.name)}</span>
+              <span class="habit-status">${esc(statusText(h, isDone))}</span>
+            </div>
+            <span class="token" aria-hidden="true">${icons[db.scene]}</span>
+          </div>`;
+        })
+        .join('')}</div>`
+    : `<div class="habit-empty">
+        <strong>${habitFilter === 'todo' ? 'All habits complete' : habitFilter === 'done' ? 'Nothing checked off yet' : 'No habits yet'}</strong>
+        <p style="margin:0 0 12px">${habitFilter === 'todo' ? 'Nice rhythm today—every active habit is done.' : habitFilter === 'done' ? 'Tap any habit card to mark it done and earn +10 XP.' : 'Create your first daily habit to light up your scene.'}</p>
+        ${habitFilter === 'all' ? btn('＋ Add habit', 'habitEdit()', 'primary mini') : btn('Show all habits', "setHabitFilter('all')", 'mini')}
+      </div>`;
+
+  return `<article class="wide">
+    ${title(db.scene === 2 ? 'Habit garden' : 'Habits', `<div class="flex">${link('Weekly tracker', 'Habits')}</div>`)}
+    <div class="habit-toolbar">
+      <div class="habit-filters" role="tablist" aria-label="Filter habits">
+        <button type="button" role="tab" aria-selected="${habitFilter === 'all'}" class="${habitFilter === 'all' ? 'hf-active' : ''}" onclick="setHabitFilter('all')">All <span class="hf-count">${all.length}</span></button>
+        <button type="button" role="tab" aria-selected="${habitFilter === 'todo'}" class="${habitFilter === 'todo' ? 'hf-active' : ''}" onclick="setHabitFilter('todo')">To do <span class="hf-count">${todoItems.length}</span></button>
+        <button type="button" role="tab" aria-selected="${habitFilter === 'done'}" class="${habitFilter === 'done' ? 'hf-active' : ''}" onclick="setHabitFilter('done')">Done <span class="hf-count">${doneItems.length}</span></button>
+      </div>
+      <button type="button" class="habit-add-btn" onclick="habitEdit()" title="New habit" aria-label="Add new habit">${navIcon('Plus', 18)}</button>
+    </div>
+    ${bodyHtml}
+  </article>`;
 }
 
 function duck() {
@@ -1497,25 +1783,87 @@ function duck() {
 }
 
 function water() {
-  return `<article id="water">${title('Drink water', `<small id="wc">${day.water} / ${db.water} glasses</small>`)}
-    <div class="glass"><div class="fill" style="height:${Math.min(100, (day.water / db.water) * 100)}%;overflow:hidden"></div>
-    <span class="duck" style="bottom:${Math.min(92, (day.water / db.water) * 100) - 4}%">${day.water >= db.water ? '🍋' : duck()}</span></div>
-    <div class="flex center" style="justify-content:center">${btn('−', 'drink(-1)', '', 'Remove glass')}${btn('＋ Pour a glass', 'drink(1)', 'primary')}</div>
-    <div class="center" style="font-size:11px;letter-spacing:3px;margin-top:8px;color:#69acd9">${seq(db.water).map((i) => (i < day.water ? '◆' : '◇')).join('')}</div></article>`;
+  const pctFill = Math.min(100, Math.max(0, (day.water / Math.max(1, db.water)) * 100));
+  const fillH = (pctFill / 100) * 112;
+  const fillY = 148 - fillH;
+  const iceY = Math.max(46, Math.min(126, fillY + 4));
+  const showIce = day.water > 0;
+  const dotCount = Math.min(db.water, 12);
+
+  return `<article id="water">
+    ${title('Drink water', `<small id="wc" class="num">${day.water} of ${db.water} glasses</small>`)}
+    <div class="water-stage ${waterPouring ? 'pouring' : ''}" id="waterStage">
+      <svg class="water-svg" viewBox="0 0 190 176" aria-hidden="true">
+        <defs>
+          <clipPath id="glassClip">
+            <path d="M44 36 L146 36 L134 148 Q133 156 125 156 L65 156 Q57 156 56 148 Z"/>
+          </clipPath>
+          <linearGradient id="waterGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#86c9f9" stop-opacity=".86"/>
+            <stop offset="100%" stop-color="#2f7fd1" stop-opacity=".92"/>
+          </linearGradient>
+          <linearGradient id="streamGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#a7d8fc" stop-opacity=".95"/>
+            <stop offset="100%" stop-color="#4e9ce6" stop-opacity=".85"/>
+          </linearGradient>
+        </defs>
+        <!-- Animated pouring stream -->
+        <g class="pour-stream" style="transform-origin:112px 0">
+          <path d="M108 0 Q106 ${Math.max(44, fillY)} 109 ${Math.max(46, fillY + 6)} L117 ${Math.max(46, fillY + 6)} Q115 ${Math.max(44, fillY)} 114 0 Z" fill="url(#streamGrad)"/>
+        </g>
+        <!-- Glass back interior -->
+        <path d="M44 36 L146 36 L134 148 Q133 156 125 156 L65 156 Q57 156 56 148 Z" fill="rgba(164,210,248,.14)"/>
+        <!-- Clipped water + ice + bubbles -->
+        <g clip-path="url(#glassClip)">
+          <rect class="water-level" x="40" y="${fillY}" width="110" height="${fillH + 16}" fill="url(#waterGrad)"/>
+          <ellipse class="water-level" cx="95" cy="${fillY}" rx="48" ry="4" fill="rgba(220,242,255,.55)" style="opacity:${showIce ? 1 : 0}"/>
+          ${
+            showIce
+              ? `<g class="ice-cube"><rect x="64" y="${iceY}" width="18" height="16" rx="4" transform="rotate(-10 73 ${iceY + 8})" fill="rgba(255,255,255,.58)" stroke="rgba(255,255,255,.8)" stroke-width="1"/></g>
+                 <g class="ice-cube ic2"><rect x="88" y="${iceY + 4}" width="19" height="16" rx="4" transform="rotate(8 97 ${iceY + 12})" fill="rgba(255,255,255,.52)" stroke="rgba(255,255,255,.78)" stroke-width="1"/></g>
+                 <g class="ice-cube ic3"><rect x="111" y="${iceY + 1}" width="15" height="14" rx="4" transform="rotate(14 118 ${iceY + 8})" fill="rgba(255,255,255,.48)" stroke="rgba(255,255,255,.72)" stroke-width="1"/></g>
+                 <circle class="bubble-dot" cx="76" cy="${Math.min(144, fillY + 38)}" r="2.2" fill="rgba(255,255,255,.68)"/>
+                 <circle class="bubble-dot b2" cx="104" cy="${Math.min(146, fillY + 50)}" r="1.8" fill="rgba(255,255,255,.62)"/>
+                 <circle class="bubble-dot b3" cx="90" cy="${Math.min(142, fillY + 28)}" r="2.5" fill="rgba(255,255,255,.55)"/>`
+              : ''
+          }
+        </g>
+        <!-- Measurement ticks -->
+        <g stroke="currentColor" opacity=".32" stroke-width="1.3" stroke-linecap="round">
+          <line x1="126" y1="58" x2="135" y2="58"/>
+          <line x1="124" y1="78" x2="133" y2="78"/>
+          <line x1="122" y1="98" x2="131" y2="98"/>
+          <line x1="120" y1="118" x2="129" y2="118"/>
+          <line x1="118" y1="138" x2="127" y2="138"/>
+        </g>
+        <!-- Rim & specular highlight -->
+        <path d="M44 36 L146 36 L134 148 Q133 156 125 156 L65 156 Q57 156 56 148 Z" fill="none" stroke="color-mix(in srgb,currentColor 34%,transparent)" stroke-width="2.4" stroke-linejoin="round"/>
+        <ellipse cx="95" cy="36" rx="51" ry="6" fill="rgba(255,255,255,.12)" stroke="color-mix(in srgb,currentColor 30%,transparent)" stroke-width="1.8"/>
+        <path d="M56 50 L64 140" stroke="rgba(255,255,255,.52)" stroke-width="3" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <div>
+      <div class="water-actions">
+        <button type="button" class="water-minus" onclick="drink(-1)" aria-label="Remove one glass">−</button>
+        <button type="button" class="water-pour-btn" onclick="drink(1)">${navIcon('Plus', 16)} Pour a glass</button>
+      </div>
+      <div class="water-dots" aria-hidden="true">${seq(dotCount).map((i) => `<span class="water-dot ${i < day.water ? 'wd-on' : ''}"></span>`).join('')}</div>
+    </div>
+  </article>`;
 }
 
 function drink(n) {
   const old = day.water;
   day.water = Math.min(99, Math.max(0, old + n));
-  commit();
-  const g = document.querySelector('.glass');
-  if (g && g.firstChild) {
-    const f = g.firstChild;
-    f.style.height = `${Math.min(100, (old / db.water) * 100)}%`;
-    void g.offsetWidth;
-    f.style.height = `${Math.min(100, (day.water / db.water) * 100)}%`;
-    if (n > 0) g.classList.add('pour');
+  if (n > 0) {
+    waterPouring = true;
+    if (waterPourTimer) clearTimeout(waterPourTimer);
+    waterPourTimer = setTimeout(() => {
+      waterPouring = false;
+      $('waterStage')?.classList.remove('pouring');
+    }, 900);
   }
+  commit();
   if (day.water === db.water && n > 0) toast('Water goal reached!');
 }
 
@@ -1523,45 +1871,75 @@ function chart(fn, k = date) {
   return `<div class="chart">${week(k)
     .map((a) => {
       const [v, t] = fn(a);
-      return `<div>${esc(t)}<i style="height:${Math.min(100, v) * 0.58}px"></i>${esc(fmt(a, { weekday: 'short' }))}</div>`;
+      return `<div>${esc(t)}<i style="height:${Math.max(4, Math.min(100, v) * 0.56)}px"></i>${esc(fmt(a, { weekday: 'short' }).slice(0, 1))}</div>`;
     })
     .join('')}</div>`;
 }
 
 function sleep() {
-  return `<article class="sleep">${title('Sleep', '<small id="restLabel"></small>')}
-    <svg id="arc" viewBox="0 0 220 116">
-      <path d="M20 105 A90 90 0 0 1 200 105" fill="none" stroke="#afa7ed88" stroke-width="6"/>
-      <path id="trail" d="M20 105 A90 90 0 0 1 200 105" fill="none" stroke="#e0cffa" stroke-width="6" pathLength="100"/>
-      <g id="moon"><circle r="21" fill="#ffffff29"/><circle r="13" fill="#fff9da"/><circle r="4" cx="-4" cy="-4" fill="#dbd6dc"/></g>
-      <text id="hours" x="110" y="82" text-anchor="middle" font-family="Georgia" font-size="24" fill="white"></text>
-      <text x="110" y="101" text-anchor="middle" font-size="11" fill="white">Drag the moon</text>
+  return `<article class="sleep">
+    ${title('Sleep', '<span id="restLabel" class="sleep-badge"></span>')}
+    <svg id="arc" viewBox="0 0 240 132">
+      <defs>
+        <linearGradient id="sleepArcGrad" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#c3b4ff"/>
+          <stop offset="100%" stop-color="#f7d6ff"/>
+        </linearGradient>
+      </defs>
+      <circle cx="38" cy="24" r="1.4" fill="#fff" opacity=".6"/><circle cx="198" cy="28" r="1.6" fill="#fff" opacity=".7"/>
+      <circle cx="78" cy="18" r="1" fill="#fff" opacity=".5"/><circle cx="164" cy="20" r="1.2" fill="#fff" opacity=".55"/>
+      <path d="M26 112 A94 94 0 0 1 214 112" fill="none" stroke="rgba(255,255,255,.18)" stroke-width="8" stroke-linecap="round"/>
+      <path id="trail" d="M26 112 A94 94 0 0 1 214 112" fill="none" stroke="url(#sleepArcGrad)" stroke-width="8" stroke-linecap="round" pathLength="100"/>
+      <g id="moon">
+        <circle r="22" fill="rgba(227,214,255,.22)"/>
+        <circle r="13" fill="#fff7d6"/>
+        <circle r="10.5" cx="4" cy="-3" fill="#2c275e"/>
+      </g>
+      <text id="hours" x="120" y="88" text-anchor="middle" font-family="Fraunces, Georgia, serif" font-size="34" fill="#fff"></text>
+      <text x="120" y="109" text-anchor="middle" font-size="11.5" fill="rgba(255,255,255,.76)">Drag the moon</text>
     </svg>
     <input aria-label="Sleep duration" type="range" id="slider" min="0" max="12" step=".25" oninput="rest(+value)" onchange="commit()">
-    <div id="restChart"></div></article>`;
+    <div id="restChart"></div>
+  </article>`;
 }
 
 function rest(x) {
   day.sleep = x;
   save();
   const v = x ?? 6;
-  $('hours').textContent = x === null ? '–' : `${v} h`;
-  $('restLabel').textContent = x === null ? `Goal · ${db.sleep} h` : x >= db.sleep ? 'Goal reached' : `${db.sleep - x} h to goal`;
-  $('slider').value = v;
-  $('trail').setAttribute('stroke-dasharray', `${((x || 0) / 12) * 100} 100`);
-  $('moon').setAttribute(
-    'transform',
-    `translate(${110 - 90 * Math.cos((v * Math.PI) / 12)} ${105 - 90 * Math.sin((v * Math.PI) / 12)})`
-  );
-  $('restChart').innerHTML = chart((k) => [pct(read(k).sleep, 12), read(k).sleep ?? '–']);
+  const hrsEl = $('hours');
+  if (hrsEl) hrsEl.textContent = x === null ? '–' : `${v}h`;
+  const lblEl = $('restLabel');
+  if (lblEl) {
+    lblEl.textContent =
+      x === null
+        ? `Goal ${db.sleep}h`
+        : x >= db.sleep
+          ? 'Well rested'
+          : `${(db.sleep - x).toFixed(x % 1 ? 1 : 0)}h to goal`;
+  }
+  const sl = $('slider');
+  if (sl) sl.value = v;
+  const tr = $('trail');
+  if (tr) tr.setAttribute('stroke-dasharray', `${((x || 0) / 12) * 100} 100`);
+  const mn = $('moon');
+  if (mn) {
+    mn.setAttribute(
+      'transform',
+      `translate(${120 - 94 * Math.cos((v * Math.PI) / 12)} ${112 - 94 * Math.sin((v * Math.PI) / 12)})`
+    );
+  }
+  const rc = $('restChart');
+  if (rc) rc.innerHTML = chart((k) => [pct(read(k).sleep, 12), read(k).sleep ?? '–']);
 }
 
 function sleepControl() {
   rest(day.sleep);
   const a = $('arc');
+  if (!a) return;
   const drag = (e) => {
     const b = a.getBoundingClientRect();
-    const h = Math.round((48 * Math.atan2(Math.max(0, b.top + (105 * b.width) / 220 - e.clientY), b.left + b.width / 2 - e.clientX)) / Math.PI) / 4;
+    const h = Math.round((48 * Math.atan2(Math.max(0, b.top + (112 * b.width) / 240 - e.clientY), b.left + b.width / 2 - e.clientX)) / Math.PI) / 4;
     rest(Math.max(0, Math.min(12, h)));
   };
   a.onpointerdown = (e) => {
@@ -1584,8 +1962,10 @@ function journal() {
 function updateJournalNote(value) {
   day.note = value;
   save();
-  const xpEl = $('xp');
-  if (xpEl) xpEl.textContent = stats();
+  const xpEl = $('heroXp');
+  if (xpEl) xpEl.textContent = `${xp(date)} XP`;
+  const stEl = $('heroStreak');
+  if (stEl) stEl.textContent = `${streakDays()} d`;
 }
 
 function saveJournalClick() {
@@ -1628,12 +2008,53 @@ function printNote() {
   $('side').style.display = '';
 }
 
+function energyLabel(v) {
+  if (v < 30) return 'Low';
+  if (v < 65) return 'Steady';
+  return 'Energized';
+}
+
+function updateEnergy(v) {
+  const n = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+  day.energy = n;
+  save();
+  const el = $('energyLbl');
+  if (el) el.textContent = `${energyLabel(n)} · ${n}%`;
+}
+
+function updateGoodThing(idx, val) {
+  const lines = String(day.grateful || '').split('\n');
+  while (lines.length < 3) lines.push('');
+  lines[idx] = String(val ?? '').replace(/\r?\n/g, ' ');
+  day.grateful = lines.slice(0, 3).join('\n').trimEnd();
+  save();
+}
+
 function mood() {
-  return `<article>${title('How do you feel?')}
-    <div class="row">${['Bad', 'Low', 'Okay', 'Good', 'Great']
-      .map((s, i) => btn(`${['😞', '🙁', '😐', '🙂', '😊'][i]}<br>${s}`, `setMood(${i})`, day.mood === i ? 'primary mini' : 'mini plain'))
+  const moodNames = ['Rough', 'Low', 'Okay', 'Good', 'Great'];
+  const moodSub = day.mood != null ? `Feeling ${moodNames[day.mood].toLowerCase()}` : 'Saves as you type';
+  const eVal = Number(day.energy ?? 60);
+  const gLines = String(day.grateful || '').split('\n');
+  return `<article>
+    ${title('How do you feel?', `<small>${esc(moodSub)}</small>`)}
+    <div class="mood-row" role="radiogroup" aria-label="Mood">${moodNames
+      .map(
+        (s, i) =>
+          `<button type="button" role="radio" aria-checked="${day.mood === i}" class="mood-btn ${day.mood === i ? 'mood-active' : ''}" onclick="setMood(${i})">${moodFaceSvg(i)}<span>${esc(s)}</span></button>`
+      )
       .join('')}</div>
-    ${area('gratitude', 'Today I’m grateful for', day.grateful).replace('<textarea', '<textarea oninput="setDayField(\'gratitude\',value)"')}</article>`;
+    <div class="energy-box">
+      <div class="energy-head"><span class="dim">How's your energy?</span><strong id="energyLbl">${energyLabel(eVal)} · ${eVal}%</strong></div>
+      <input aria-label="Energy level" type="range" min="0" max="100" value="${eVal}" oninput="updateEnergy(+value)">
+    </div>
+    <small style="font-weight:600">Three good things</small>
+    <div class="good-things">${[0, 1, 2]
+      .map(
+        (i) =>
+          `<div class="good-row"><span class="good-num">${i + 1}</span><input type="text" placeholder="${['Morning light', 'A small win', 'Something kind'][i]}" value="${esc(gLines[i] || '')}" oninput="updateGoodThing(${i},value)" maxlength="120" aria-label="Good thing ${i + 1}"></div>`
+      )
+      .join('')}</div>
+  </article>`;
 }
 
 function setMood(i) {
@@ -1725,19 +2146,54 @@ function readPage(n) {
 
 function orchard() {
   const n = total();
-  return `<article>${title('Orchard', `Level ${1 + Math.floor(n / 240)}`)}
-    <div class="center float" style="font-size:${56 + Math.min(n / 6, 40)}px">${n < 60 ? '🌱' : n < 180 ? '🌳' : '🌸'}</div>
-    ${bar((n % 240) / 2.4)}<small>${n} XP · ${240 - (n % 240)} XP to the next level</small>
-    <label>Energy <input aria-label="Energy" type="range" value="${Number(day.energy ?? 50)}" oninput="setDayField('energy',+value)"></label>
-    ${field('affirm', 'My affirmation', day.affirm || 'Small steps count, even on quiet days.').replace('<input', '<input oninput="setDayField(\'affirm\',value)"')}</article>`;
+  const lvl = 1 + Math.floor(n / 240);
+  const stageName = lvl <= 2 ? 'Seedling' : lvl <= 4 ? 'Young Bud' : lvl <= 7 ? 'Leafy Tree' : 'Blossom';
+  const nextStage = lvl <= 2 ? 'Young Bud' : lvl <= 4 ? 'Leafy Tree' : lvl <= 7 ? 'Blossom' : 'Full Bloom';
+  const inLevel = n % 240;
+  const toNext = 240 - inLevel;
+  const todayXp = xp(date);
+  return `<article>
+    ${title(stageName, `<small class="num">Level ${lvl} · ${toNext} XP to ${nextStage}</small>`)}
+    <div class="tree-stage">${orchardTreeSvg(lvl)}</div>
+    ${bar(inLevel / 2.4)}
+    <div class="tree-meta"><span>${inLevel} of 240 XP</span><span>+${todayXp} earned today</span></div>
+    ${field('affirm', 'My affirmation', day.affirm || 'Small steps count, even on quiet days.').replace('<input', '<input oninput="setDayField(\'affirm\',value)"')}
+  </article>`;
+}
+
+function setBreathMins(m) {
+  const mins = [1, 3, 5, 10].includes(Number(m)) ? Number(m) : 1;
+  breathMins = mins;
+  breathEnd = 0;
+  render();
 }
 
 function breathe() {
-  return `<article class="center"><h2>Breathe</h2><div id="orb" class="orb">One minute</div>${btn('Start', 'startBreath()', '', 'Start or stop').replace('<button', '<button id="breather"')}</article>`;
+  const presets = [1, 3, 5, 10];
+  return `<article class="breathe-card">
+    <div class="title" style="width:100%;margin-bottom:0"><h2>Breathe</h2><small class="num">${breathMins}:00</small></div>
+    <div class="petal-stage">
+      <div class="petal-ring ${breathEnd ? 'blooming' : ''}" id="petalRing">
+        <span class="petal"></span><span class="petal"></span><span class="petal"></span>
+        <span class="petal"></span><span class="petal"></span><span class="petal"></span>
+      </div>
+      <div class="petal-core">
+        <strong id="orbPhase">${breathEnd ? 'Breathe in' : 'Ready'}</strong>
+        <span id="orbClock">${breathMins}:00</span>
+      </div>
+    </div>
+    <div class="breathe-chips" role="tablist" aria-label="Breathing duration">${presets
+      .map(
+        (m) =>
+          `<button type="button" class="${breathMins === m ? 'bc-active' : ''}" onclick="setBreathMins(${m})">${m} min</button>`
+      )
+      .join('')}</div>
+    <button type="button" id="breather" class="primary" style="min-width:140px" onclick="startBreath()">${breathEnd ? 'Stop' : 'Start'}</button>
+  </article>`;
 }
 
 function startBreath() {
-  breathEnd = breathEnd ? 0 : Date.now() + 60000;
+  breathEnd = breathEnd ? 0 : Date.now() + breathMins * 60000;
   tick();
 }
 
@@ -1746,18 +2202,28 @@ function tick() {
   if (breathEnd && s <= 0) {
     breathEnd = 0;
     if (day) {
-      day.breaths = (day.breaths || 0) + 1;
+      day.breaths = (day.breaths || 0) + breathMins;
       save();
     }
-    toast('One minute complete · +5 XP');
+    toast(`Breathing complete · +${breathMins * 5} XP`);
     render();
     return;
   }
-  const orb = $('orb');
-  if (orb) {
-    orb.classList.toggle('breathing', Boolean(breathEnd));
-    orb.textContent = breathEnd ? `${(60 - s) % 10 < 4 ? 'Inhale ' : 'Exhale '}${s}` : 'One minute';
-    const b = $('breather');
+  const ring = $('petalRing');
+  const phaseEl = $('orbPhase');
+  const clockEl = $('orbClock');
+  const b = $('breather');
+  if (ring && phaseEl && clockEl) {
+    ring.classList.toggle('blooming', Boolean(breathEnd));
+    if (breathEnd) {
+      const elapsed = breathMins * 60 - s;
+      const cycle = ((elapsed % 10) + 10) % 10;
+      phaseEl.textContent = cycle < 4 ? 'Breathe in' : cycle < 6 ? 'Hold' : 'Breathe out';
+      clockEl.textContent = formatCountdown(s);
+    } else {
+      phaseEl.textContent = 'Ready';
+      clockEl.textContent = `${breathMins}:00`;
+    }
     if (b) b.textContent = breathEnd ? 'Stop' : 'Start';
   }
 }
@@ -1903,33 +2369,99 @@ async function restore(file) {
 }
 
 function settings() {
-  return `<div class="two">
-    <article>${title('My planner', btn('Guided setup', 'setup()'))}
-      <form id="custom" onsubmit="event.preventDefault();customize(this)">
-        ${field('name', 'Name', db.name, 'text', 'maxlength="64"')}
-        ${field('water', 'Water goal · glasses', db.water, 'number', 'min="1" max="32" required')}
-        ${field('sleep', 'Sleep goal · hours', db.sleep, 'number', 'min="1" max="12" step=".25" required')}
-        <label>Landscape<select name="scene">${opts(scenes, db.scene)}</select></label>
-        <label>Time of day<select name="light">${opts(['Automatic', 'Day', 'Sunset', 'Night'], db.light)}</select></label>
-        <label>Meadow companion<select name="pet">${opts(['Bunny', 'Frog', 'Cat'], db.pet)}</select></label>
-        <label><input type="checkbox" name="motion" ${db.motion ? 'checked' : ''}> Animate scenes</label>
-        <label><input type="checkbox" name="launch" ${db.launch ? 'checked' : ''}> Open with the year wheel</label>
-        <button class="primary">Save &amp; view</button>
-      </form>
-    </article>
-    <article>${title('Choose a theme', btn(db.dark ? 'Light mode' : 'Dark mode', 'toggleDark()'))}
-      <div class="two">${themes
-        .map((s, i) =>
-          btn(`<div style="background:${acc[i]};border-radius:7px;height:34px;margin-bottom:7px"></div>${db.theme === i ? '✓ ' : ''}${esc(s)}`, `setTheme(${i})`)
-        )
-        .join('')}</div>
-      <div class="flex" style="margin-top:12px">
-        ${link('Edit habits', 'Habits')}
-        ${link('Account & sync', 'Account')}
-        ${link('Backup & restore', 'Backup')}
-      </div>
-    </article>
-  </div>`;
+  const lightIcons = ['AutoLight', 'Sun', 'Sunset', 'Moon'];
+  const lightNames = ['Automatic', 'Day', 'Sunset', 'Night'];
+  const tabs = ['Appearance', 'Profile', 'Planner'];
+
+  const tabBar = `<div class="tab-bar" role="tablist">${tabs
+    .map(
+      (t) =>
+        `<button type="button" role="tab" aria-selected="${settingsTab === t}" class="${settingsTab === t ? 'tab-active' : ''}" onclick="setSettingsTab('${t}')">${esc(t)}</button>`
+    )
+    .join('')}</div>`;
+
+  if (settingsTab === 'Profile') {
+    return `${tabBar}
+    <div class="two">
+      <article>${title('My planner', btn('Guided setup', 'setup()'))}
+        <form id="custom" onsubmit="event.preventDefault();customize(this)">
+          ${field('name', 'Name', db.name, 'text', 'maxlength="64"')}
+          ${field('water', 'Water goal · glasses', db.water, 'number', 'min="1" max="32" required')}
+          ${field('sleep', 'Sleep goal · hours', db.sleep, 'number', 'min="1" max="12" step=".25" required')}
+          <label>Landscape<select name="scene">${opts(scenes, db.scene)}</select></label>
+          <label>Time of day<select name="light">${opts(lightNames, db.light)}</select></label>
+          <label>Meadow companion<select name="pet">${opts(['Bunny', 'Frog', 'Cat'], db.pet)}</select></label>
+          <label><input type="checkbox" name="motion" ${db.motion ? 'checked' : ''}> Animate scenes</label>
+          <label><input type="checkbox" name="launch" ${db.launch ? 'checked' : ''}> Open with the year wheel</label>
+          <button class="primary">Save &amp; view</button>
+        </form>
+      </article>
+      <article>${title('Quick actions')}
+        <p class="dim">Manage your synced account, habits, and offline backups.</p>
+        <div class="flex" style="margin-top:14px">
+          ${link('Edit habits', 'Habits')}
+          ${link('Account & sync', 'Account')}
+          ${link('Backup & restore', 'Backup')}
+        </div>
+      </article>
+    </div>`;
+  }
+
+  if (settingsTab === 'Planner') {
+    return `${tabBar}
+    <div class="two">
+      <article>${title('Planner setup')}
+        <p class="dim">Customize your daily rhythm, habits, and launch screen.</p>
+        <div class="flex" style="margin-top:14px">
+          ${btn('Guided setup', 'setup()', 'primary')}
+          ${link('Edit habits', 'Habits')}
+          ${link('Weekly review', 'Weekly review')}
+        </div>
+      </article>
+      <article>${title('Data & account')}
+        <p class="dim">Your entries stay protected across updates with additive cloud sync and local backups.</p>
+        <div class="flex" style="margin-top:14px">
+          ${link('Account & sync', 'Account')}
+          ${link('Backup & restore', 'Backup')}
+        </div>
+      </article>
+    </div>`;
+  }
+
+  // Default: Appearance tab with illustrated scene cards
+  return `${tabBar}
+  <article>
+    ${title('Your view', btn(db.dark ? 'Switch to light mode' : 'Switch to dark mode', 'toggleDark()', 'mini'))}
+    <p class="dim" style="margin-top:-6px">Choose the animated landscape shown on Today. Completing habits lights it up.</p>
+    <div class="scene-grid">${scenes
+      .map((_, i) => {
+        const meta = SCENE_META[i];
+        const sel = db.scene === i;
+        return `<button type="button" class="scene-card ${sel ? 'selected' : ''}" onclick="setScene(${i})">
+          <div class="scene-thumb-wrap">${scenePreviewSvg(i)}${sel ? `<span class="scene-check">${navIcon('Check', 14)}</span>` : ''}</div>
+          <div class="scene-card-meta"><strong>${esc(meta.name)}</strong><span>${esc(meta.desc)}</span></div>
+        </button>`;
+      })
+      .join('')}</div>
+
+    <h3 style="margin-top:18px;font-size:17px">Daylight</h3>
+    <div class="light-seg">${lightNames
+      .map(
+        (lbl, i) =>
+          `<button type="button" class="${db.light === i ? 'selected' : ''}" onclick="setLight(${i})">${navIcon(lightIcons[i], 19)}<span>${esc(lbl)}</span></button>`
+      )
+      .join('')}</div>
+
+    <label style="margin:6px 0 18px"><input type="checkbox" ${db.motion ? 'checked' : ''} onchange="setMotion(checked)"> Animate scenes smoothly</label>
+
+    <h3 style="font-size:17px">Color theme</h3>
+    <div class="theme-grid">${themes
+      .map(
+        (s, i) =>
+          `<button type="button" class="theme-swatch ${db.theme === i ? 'selected' : ''}" onclick="setTheme(${i})"><span class="theme-swatch-bar" style="background:${acc[i]}"></span>${db.theme === i ? '✓ ' : ''}${esc(s)}</button>`
+      )
+      .join('')}</div>
+  </article>`;
 }
 
 function setTheme(i) {
@@ -1981,7 +2513,53 @@ function greeting() {
 }
 
 function hero() {
-  return `<section><canvas id="art"></canvas><div id="sky"><div class="row"><h1>${greeting()}</h1><div class="flex"><select aria-label="Landscape" onchange="setScene(value)">${opts(scenes, db.scene)}</select>${btn(['◐', '☀', '◒', '☾'][db.light], 'cycleLight()', 'mini', 'Automatic / day / sunset / night')}</div></div><p>${esc(fmt(date))} · ${num(date)} of ${hab(date).length} ${['lights on', 'stars shining', 'flowers open', 'pearls found', 'lotuses open'][db.scene]}</p><div class="mobilehide">${taskSummary()}</div></div><div hidden id="hint"></div></section>`;
+  const meta = SCENE_META[db.scene] || SCENE_META[0];
+  const doneCount = num(date);
+  const totalCount = hab(date).length;
+  const lightIcons = ['AutoLight', 'Sun', 'Sunset', 'Moon'];
+  const lightTitles = ['Automatic light', 'Day', 'Sunset', 'Night'];
+  const streakCount = streakDays();
+  const xpCount = xp(date);
+
+  return `<section>
+    <canvas id="art"></canvas>
+    <div id="sky">
+      <div class="hero-top">
+        <div class="hero-copy">
+          <h1>${greeting()}</h1>
+          <p class="hero-sub">${esc(fmt(date))} · ${doneCount} of ${totalCount} ${esc(meta.unit)}</p>
+          <div class="hero-tasks mobilehide">${taskSummary()}</div>
+        </div>
+        <div class="hero-stats">
+          <button type="button" class="hero-stat-btn" onclick="go('Weekly review')" title="Current day streak">${navIcon('Flame', 14)}<span id="heroStreak">${streakCount} d</span></button>
+          <button type="button" class="hero-stat-btn" onclick="go('Orchard')" title="Today's XP">${navIcon('Sparkle', 14)}<span id="heroXp">${xpCount} XP</span></button>
+        </div>
+      </div>
+      <div class="hero-dock">
+        <div class="hero-dock-progress">
+          <span class="hero-dock-badge">${navIcon(meta.icon, 17)}</span>
+          <div class="hero-dock-text">
+            <strong>${doneCount}/${totalCount}</strong>
+            <span>${esc(meta.unit)}</span>
+          </div>
+        </div>
+        <div class="hero-dock-controls">
+          <div class="dock-seg" role="group" aria-label="Time of day">
+            ${lightIcons
+              .map(
+                (ico, i) =>
+                  `<button type="button" class="${db.light === i ? 'dock-on' : ''}" onclick="setLight(${i})" title="${lightTitles[i]}" aria-label="${lightTitles[i]}">${navIcon(ico, 16)}</button>`
+              )
+              .join('')}
+          </div>
+          <button type="button" class="dock-scene-btn" onclick="openScenePicker()" title="Change landscape & appearance" aria-label="Change landscape and appearance">
+            ${navIcon('Palette', 16)}<span class="dock-scene-label">Scenes</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div hidden id="hint"></div>
+  </section>`;
 }
 
 function cycleLight() {
@@ -2189,14 +2767,18 @@ function goalFrom(rawId) {
   $('editor').elements.note.value = x.note;
 }
 
-function stats() {
+function streakDays() {
   let n = 0;
   let k = num(date) ? date : add(date, -1);
   while (db.days[k] && num(k)) {
     n++;
     k = add(k, -1);
   }
-  return `${n} d · ✧ ${xp(date)} XP`;
+  return n;
+}
+
+function stats() {
+  return `${streakDays()} d · ✧ ${xp(date)} XP`;
 }
 
 function taskSummary() {
@@ -2221,15 +2803,48 @@ function fullTasks() {
 // ============================================================================
 function startArt() {
   cancelAnimationFrame(frame);
+  if (artObserver) {
+    artObserver.disconnect();
+    artObserver = null;
+  }
   const el = $('art');
   if (!el) return;
   const hint = $('hint');
   const w = el.clientWidth;
   const H = el.clientHeight;
   if (!w || !H) return;
+
+  if (typeof ResizeObserver !== 'undefined') {
+    let observedW = w;
+    let observedH = H;
+    artObserver = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      const nw = Math.round(rect.width);
+      const nh = Math.round(rect.height);
+      if (nw > 0 && nh > 0 && (Math.abs(nw - observedW) > 2 || Math.abs(nh - observedH) > 2)) {
+        observedW = nw;
+        observedH = nh;
+        requestAnimationFrame(() => {
+          if ($('art') === el) startArt();
+        });
+      }
+    });
+    artObserver.observe(el);
+  }
+
+  const isPublicHero = PUBLIC_VIEWS.has(view);
   const scale = H / 310;
-  const W = w / scale;
+  const visW = w / scale;
+  const isCompact = visW < 540;
+  // On narrow/portrait viewports, frame a centered minimum-width scene so houses,
+  // hills, trees, sun, and ponds keep balanced proportions instead of crushing together.
+  const W = visW < 540 ? 540 : visW;
+  const dx = (visW - W) / 2;
   const dpr = Math.min(devicePixelRatio || 1, 2);
+  const bw = Math.round(w * dpr);
+  const bh = Math.round(H * dpr);
+  if (!bw || !bh) return;
   const m = db.scene;
   const hour = new Date().getHours();
   const light = db.light || (hour < 6 || hour >= 19 ? 3 : hour >= 16 ? 2 : 1);
@@ -2251,11 +2866,12 @@ function startArt() {
   let seed = 302;
   const r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 
-  for (const canvas of [bg, el]) {
-    canvas.width = w * dpr;
-    canvas.height = H * dpr;
-    canvas.getContext('2d').scale(scale * dpr, scale * dpr);
-  }
+  bg.width = bw;
+  bg.height = bh;
+  el.width = bw;
+  el.height = bh;
+  bg.getContext('2d').setTransform(scale * dpr, 0, 0, scale * dpr, dx * scale * dpr, 0);
+  el.getContext('2d').setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
 
   function circle(x, y, a, col, b = a, rot = 0) {
     c.fillStyle = col;
@@ -2348,7 +2964,7 @@ function startArt() {
     });
   }
   function pet(x, y, t) {
-    at(x, y, W < 540 ? 0.7 : 1, () => {
+    at(x, y, visW < 540 ? 0.68 : 1, () => {
       const f = db.pet;
       const col = ['#faf1eb', '#81ca85', '#efb073'][f];
       circle(0, 3, 53, '#38553a66', 9);
@@ -2517,8 +3133,12 @@ function startArt() {
     if (now - last < 33) return;
     last = now;
     const t = moving ? now / 1000 + 1 : 3;
-    c.drawImage(bg, 0, 0, W, 310);
+    c.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
+    c.drawImage(bg, 0, 0, visW, 310);
 
+    // Draw animated scene props in the centered scene coordinate space
+    c.save();
+    c.translate(dx, 0);
     if (m === 0) {
       for (const [x, y, z] of snow) circle((x + W + sin(y + t * 0.7) * 8) % W, (y + t * z * 10) % 310, z, '#ffffffac');
       const a = W * 0.773;
@@ -2531,9 +3151,8 @@ function startArt() {
       star(x, 28 + x * 0.14, 4, 'white');
     }
     if (m === 2) {
-      pet(W * 0.88, 266, t);
       const x = W * 0.58 + sin(t * 0.4) * 18;
-      const y = 152 - pct(complete(tasks(date)), tasks(date).length) * 0.82 + sin(t) * 5;
+      const y = (isCompact ? 132 : 152) - pct(complete(tasks(date)), tasks(date).length) * (isCompact ? 0.5 : 0.82) + sin(t) * 5;
       circle(x, y, 16, '#f5996a', 19);
       circle(x, y, 8, '#ffe3a7', 19);
       line(x - 10, y + 15, x - 4, y + 27, 'white');
@@ -2572,21 +3191,39 @@ function startArt() {
         c.stroke();
       }
     }
+    c.restore();
 
-    if (PUBLIC_VIEWS.has(view)) return;
+    if (m === 2) {
+      // Keep the meadow companion visible inside the frame and above the frosted dock
+      const petX = isPublicHero ? visW * 0.88 : visW * (isCompact ? 0.86 : 0.88);
+      const petY = isPublicHero ? 266 : isCompact ? 236 : 244;
+      pet(petX, petY, t);
+    }
 
+    if (isPublicHero) return;
+
+    // Position interactive habit dots in the visible safe band between greeting and bottom dock
     dots = [];
-    const rows = Math.ceil(hs.length / Math.max(5, Math.floor(W / 42)));
-    const cols = Math.ceil(hs.length / rows);
+    const maxCols = Math.max(isCompact ? 4 : 5, Math.floor(visW / (isCompact ? 54 : 42)));
+    const rows = Math.max(1, Math.ceil(hs.length / maxCols));
+    const cols = Math.max(1, Math.ceil(hs.length / rows));
     hs.forEach((h, i) => {
       const row = Math.floor(i / cols);
       const u = ((i % cols) + 0.5) / Math.min(cols, hs.length - row * cols);
-      const x = W * (0.04 + u * (m === 2 ? 0.73 : 0.92));
-      let y = (m === 2 ? 267 : m === 0 ? 145 : 169) + row * Math.min(35, 80 / rows) + (m === 0 ? 23 * sin(u * pi) : sin(i * 3.8 + t * 0.65) * 13);
-      if (m === 2) y -= row * 29;
+      const x = visW * (0.08 + u * (m === 2 ? (isCompact ? 0.66 : 0.72) : 0.84));
+      let y;
+      if (isCompact) {
+        const topY = m === 2 ? 228 : 136;
+        const rowStep = m === 2 ? -28 : Math.min(34, 72 / rows);
+        y = topY + row * rowStep + (m === 0 ? 18 * sin(u * pi) : sin(i * 3.8 + t * 0.65) * 9);
+        y = Math.max(114, Math.min(234, y));
+      } else {
+        y = (m === 2 ? 242 : m === 0 ? 142 : 164) + row * Math.min(34, 76 / rows) + (m === 0 ? 22 * sin(u * pi) : sin(i * 3.8 + t * 0.65) * 12);
+        if (m === 2) y -= row * 28;
+      }
       const on = done(h, curDay);
       const col = colors[i % 8];
-      const z = Math.min(1, W / cols / 42) * (on && h.id === selected ? (moving ? Math.min(1, (now - start) / 520 + 0.1) : 1) : 1);
+      const z = Math.min(1, visW / cols / (isCompact ? 52 : 42)) * (on && h.id === selected ? (moving ? Math.min(1, (now - start) / 520 + 0.1) : 1) : 1);
       dots.push([x, y, h]);
       if ((m === 0 || m === 1) && i % cols) {
         const [a, b] = dots[i - 1];
@@ -2676,6 +3313,15 @@ Object.assign(window, {
   goCurrentView,
   navAuth,
   setScene,
+  pickSceneFromModal,
+  setLight,
+  setMotion,
+  setSettingsTab,
+  toggleRail,
+  toggleDrawer,
+  closeDrawer,
+  openScenePicker,
+  openAppearanceSettings,
   setLaunch,
   setDayField,
   shift,
@@ -2688,6 +3334,11 @@ Object.assign(window, {
   habitEdit,
   archive,
   flip,
+  setHabitFilter,
+  startHabitTimer,
+  setHabitTimerMins,
+  toggleHabitTimer,
+  completeHabitFromTimer,
   drink,
   rest,
   updateJournalNote,
@@ -2696,10 +3347,13 @@ Object.assign(window, {
   historyList,
   printNote,
   setMood,
+  updateEnergy,
+  updateGoodThing,
   book,
   updateBookNote,
   finishCurrentBook,
   readPage,
+  setBreathMins,
   startBreath,
   updateReview,
   backup,

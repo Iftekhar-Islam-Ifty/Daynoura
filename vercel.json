@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/((?!robots\\.txt|sitemap\\.xml|sw\\.js|assets/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

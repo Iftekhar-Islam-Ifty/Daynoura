@@ -1,0 +1,2798 @@
+import './styles/glow.css';
+import {
+  esc,
+  safeDate,
+  safeId,
+  sanitizeItemKind,
+  validatePlannerData,
+  validatePassword,
+  clearSensitiveUrlState,
+} from './lib/security.js';
+import { isSupabaseConfigured, supabaseConfigError } from './lib/supabase.js';
+import {
+  getMeta,
+  loadLocalState,
+  saveLocalState,
+  setMeta,
+} from './lib/idb.js';
+import {
+  LEGACY_STORAGE_KEY,
+  createDefaultPlannerState,
+  emptyDay,
+  hasMeaningfulPlannerData,
+  readLegacyLocalData,
+} from './lib/migration.js';
+import {
+  deleteRemoteItemByClientId,
+  deleteRemoteSelfCareLog,
+  enqueueSnapshotSync,
+  flushSyncQueue,
+  getSyncState,
+  isOnline,
+  listConflicts,
+  onSyncStatus,
+  pullFullStateFromSupabase,
+  pushFullStateToSupabase,
+  refreshPendingCount,
+} from './lib/sync.js';
+import {
+  deleteAccountAndData,
+  exportAccountData,
+  fetchOwnProfile,
+  getAuthCapabilities,
+  getCurrentSession,
+  reauthenticateWithPassword,
+  requestPasswordReset,
+  resendVerificationEmail,
+  signInWithEmail,
+  signOutAccount,
+  signUpWithEmail,
+  subscribeAuthChanges,
+  updateOwnProfile,
+  updatePassword,
+} from './lib/auth.js';
+
+// ============================================================================
+// Core helpers & constants (preserved from original Glow Planner)
+// ============================================================================
+const $ = (id) => document.getElementById(id);
+const pad = (n) => String(n).padStart(2, '0');
+const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const today = () => iso(new Date());
+const dt = (k) => new Date(`${k}T12:00:00`);
+const add = (k, n) => {
+  const d = dt(k);
+  d.setDate(d.getDate() + n);
+  return iso(d);
+};
+const seq = (n) => Array.from({ length: n }, (_, i) => i);
+const fmt = (k, opt = { weekday: 'long', day: 'numeric', month: 'long' }) =>
+  dt(k).toLocaleDateString('en-GB', opt);
+const week = (k) => seq(7).map((i) => add(k, i - ((dt(k).getDay() + 6) % 7)));
+const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+const scenes = ['Christmas village', 'Night sky', 'Meadow', 'Coral reef', 'Koi pond'];
+const colors = ['#89cafa', '#ffb084', '#b9a3ff', '#ffb5c1', '#8ed5b4', '#f9d585', '#a4b7ff', '#d8acdd'];
+const icons = ['◉', '✦', '✿', '◍', '❀'];
+const themes = [
+  'Midnight Bloom',
+  'Sage Garden',
+  'Lavender Dreams',
+  'Vanilla Latte',
+  'Peach Blossom',
+  'Midnight Gold',
+  'Matcha Morning',
+  'Ocean Mist',
+  'Rose Tea',
+  'Cocoa',
+  'Frost',
+  'Twilight',
+];
+const acc = [
+  '#edadd4',
+  '#608466',
+  '#8e6fc1',
+  '#a37048',
+  '#bc6257',
+  '#edc57b',
+  '#738344',
+  '#4088ab',
+  '#bd608a',
+  '#b78162',
+  '#6292be',
+  '#beafff',
+];
+const hues = [304, 136, 261, 34, 10, 225, 80, 202, 334, 25, 213, 244];
+
+const groups = {
+  Planner: ['Today', 'Index', 'Year', 'Month', 'Week', 'Daily plan', 'Important dates'],
+  Growth: ['Habits', 'Dreams', 'Goals', 'Projects', 'Weekly review'],
+  Life: ['Meals', 'Groceries', 'Self care', 'Workouts', 'Journal', 'Notebook', 'Library', 'Orchard', 'Breathe'],
+  Settings: ['Customize', 'Account', 'Backup'],
+};
+const symbols = '⌂ ✧ ◫ ▦ ▤ ◷ ♢ ✿ ☆ ◎ ▱ ▥ ♨ ◇ ♡ ↗ ✎ ▧ ▥ ♧ ◌ ⚙ ☻ ⇩'.split(' ');
+const nav = Object.values(groups).flat();
+
+const PUBLIC_VIEWS = new Set(['Landing', 'Login', 'Signup', 'VerifyEmail', 'ForgotPassword', 'ResetPassword']);
+
+// Application state
+let db = createDefaultPlannerState();
+let date = today();
+let view = 'Landing';
+let day = null;
+let failed = false;
+let noticeTimer = null;
+let frame = null;
+let breathEnd = 0;
+let bookId = '';
+let previous = null;
+
+// Auth & sync runtime state
+let currentSession = null;
+let currentUser = null;
+let guestMode = false;
+let authBusy = false;
+let authNotice = '';
+let authError = '';
+let authDraftName = '';
+let authDraftEmail = '';
+let pendingVerifyEmail = '';
+let recoveryMode = false;
+let lastSyncAt = null;
+let migrationPromptOpen = false;
+let syncState = getSyncState();
+let userProfile = null;
+let setupDraft = null;
+let seenHour = new Date().getHours();
+let lastStamp = Date.now() - 60000;
+
+function currentScope() {
+  return currentUser ? `user:${currentUser.id}` : 'guest';
+}
+
+function isProtectedAccessAllowed() {
+  return Boolean(currentUser || guestMode);
+}
+
+// ============================================================================
+// Storage & Sync
+// ============================================================================
+function warn(msg) {
+  const el = $('warn');
+  if (!el) return;
+  el.hidden = !msg;
+  el.textContent = msg || '';
+}
+
+function toast(s) {
+  const el = $('toast');
+  if (!el) return;
+  el.textContent = s;
+  el.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => {
+    el.hidden = true;
+  }, 2600);
+}
+
+function save() {
+  if (failed) return;
+  // Keep legacy GlowPlanner.v2 key updated ONLY in guest/local mode so local data stays compatible
+  // without leaking authenticated cloud data into the shared guest key.
+  if (!currentUser) {
+    try {
+      localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(db));
+      warn('');
+    } catch {
+      warn('Local storage full or unavailable. Download a backup before closing.');
+    }
+  }
+  enqueueSnapshotSync(currentScope(), db, currentUser?.id || null).catch(() => {});
+}
+
+function syncStatusClass(status) {
+  return `sync-pill sync-${String(status || 'saved-locally').toLowerCase().replace(/\s+/g, '-')}`;
+}
+
+onSyncStatus((next) => {
+  syncState = next;
+  const pill = $('syncPill');
+  if (pill) {
+    const label = formatSyncLabel(next);
+    pill.textContent = label;
+    pill.className = syncStatusClass(label);
+  }
+  const accountSync = $('accountSyncText');
+  if (accountSync) {
+    accountSync.textContent = `${formatSyncLabel(next)}${next.pendingCount ? ` (${next.pendingCount} pending)` : ''}`;
+  }
+});
+
+function formatSyncLabel(st) {
+  if (!isOnline()) return 'Offline';
+  if (!currentUser) return 'Saved locally';
+  if (st.status === 'Syncing') return 'Syncing…';
+  if (st.status === 'Synced') return 'Synced';
+  if (st.status === 'Sync failed') return 'Sync failed';
+  return 'Saved locally';
+}
+
+// ============================================================================
+// UI helpers (XSS-safe by default)
+// ============================================================================
+const btn = (s, action, cl = '', title = '') =>
+  `<button type="button" class="${esc(cl)}" onclick="${action}" title="${esc(title)}">${s}</button>`;
+const link = (s, v) => btn(esc(s), `go('${esc(v)}')`, 'mini');
+const title = (s, a = '') => `<div class="title"><h2>${s}</h2>${a}</div>`;
+const bar = (n) => `<div class="bar"><div style="width:${Math.max(0, Math.min(Number(n) || 0, 100))}%"></div></div>`;
+const opts = (arr, i) =>
+  arr.map((s, j) => `<option value="${j}" ${j === i ? 'selected' : ''}>${esc(s)}</option>`).join('');
+const field = (n, label, v = '', t = 'text', extra = '') =>
+  `<label>${label}<input name="${esc(n)}" type="${esc(t)}" value="${esc(v)}" ${extra}></label>`;
+const area = (n, l, v = '', rows = 3) =>
+  `<label>${l}<textarea name="${esc(n)}" rows="${rows}">${esc(v)}</textarea></label>`;
+
+function popup(name, html, big = false) {
+  const m = $('modal');
+  m.className = big ? 'big' : '';
+  m.innerHTML = title(name, btn('✕', 'closePop()', 'plain', 'Close')) + html;
+  if (!m.open) m.showModal();
+}
+
+function closePop() {
+  const m = $('modal');
+  if (m && m.open) m.close();
+}
+
+function askConfirm(heading, message, confirmLabel = 'Confirm', danger = false) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      closePop();
+      resolve(val);
+    };
+    popup(
+      esc(heading),
+      `<p>${esc(message)}</p><div class="row" style="margin-top:16px;justify-content:flex-end">
+        <button type="button" id="cfCancel">Cancel</button>
+        <button type="button" id="cfOk" class="${danger ? 'danger' : 'primary'}">${esc(confirmLabel)}</button>
+      </div>`
+    );
+    $('cfCancel').onclick = () => finish(false);
+    $('cfOk').onclick = () => finish(true);
+    $('modal').oncancel = () => finish(false);
+  });
+}
+
+function showNotice(heading, message) {
+  popup(
+    esc(heading),
+    `<p>${esc(message)}</p><div class="row" style="margin-top:16px;justify-content:flex-end"><button type="button" class="primary" onclick="closePop()">OK</button></div>`
+  );
+}
+
+function form(name, html, fn, extra = '') {
+  popup(name, `<form id="editor">${html}<div class="row">${extra}<button class="primary">Save</button></div></form>`);
+  $('editor').onsubmit = (e) => {
+    e.preventDefault();
+    const a = Object.fromEntries(new FormData(e.target));
+    if (a.name !== undefined && !String(a.name).trim()) return;
+    closePop();
+    fn(a);
+    commit();
+  };
+}
+
+// ============================================================================
+// Domain selectors
+// ============================================================================
+const read = (k) => db.days[k] || emptyDay();
+const hab = (k) => db.habits.filter((h) => (!h.start || h.start <= k) && (!h.end || h.end > k));
+const done = (h, d) =>
+  h.type === 'water'
+    ? d.water >= db.water
+    : h.type === 'sleep'
+      ? d.sleep >= db.sleep
+      : h.type === 'journal'
+        ? Boolean(d.note && d.note.trim())
+        : Boolean(d.done[h.id]);
+const num = (k) => hab(k).filter((h) => done(h, read(k))).length;
+const items = (kind) => db.items.filter((x) => x.kind === kind);
+const onDate = (kind, k = date) => items(kind).filter((x) => x.date === k).sort((a, b) => a.time.localeCompare(b.time));
+const byId = (id) => db.items.find((x) => x.id === id);
+const tasks = (k) => onDate('Tasks', k);
+const complete = (a) => a.filter((x) => x.checked).length;
+const xp = (k) => 10 * (num(k) + complete(tasks(k)) + read(k).care.length) + 5 * (read(k).breaths || 0);
+const total = () => Object.keys(db.days).reduce((a, k) => a + xp(k), 0);
+
+function streak(h, k = date) {
+  let n = 0;
+  if (!done(h, read(k))) k = add(k, -1);
+  while (db.days[k] && done(h, read(k)) && hab(k).includes(h)) {
+    n++;
+    k = add(k, -1);
+  }
+  return n;
+}
+
+function theme() {
+  const z = db.dark;
+  const h = hues[db.theme] ?? hues[11];
+  const a = acc[db.theme] ?? acc[11];
+  const s = document.body.style;
+  for (const [k, v] of Object.entries({
+    bg: `hsl(${h} 28% ${z ? 11 : 95}%)`,
+    card: `hsl(${h} 23% ${z ? 17 : 99}%)`,
+    ink: z ? '#faf5fc' : '#312c39',
+    accent: z ? `color-mix(in srgb,${a} 64%,white)` : `color-mix(in srgb,${a} 75%,black)`,
+  })) {
+    s.setProperty(`--${k}`, v);
+  }
+  s.colorScheme = z ? 'dark' : 'light';
+  document.body.classList.toggle('still', !db.motion);
+}
+
+function go(v, k = date) {
+  closePop();
+  $('side').classList.remove('open');
+  // Protect planner views when signed out and not in explicit local guest mode
+  if (!PUBLIC_VIEWS.has(v) && !isProtectedAccessAllowed()) {
+    view = 'Landing';
+  } else {
+    view = v;
+  }
+  if (safeDate(k)) date = k;
+  render();
+  window.scrollTo(0, 0);
+}
+
+function commit() {
+  save();
+  render();
+}
+
+function shift(n) {
+  const d = dt(date);
+  if (view === 'Month') {
+    d.setDate(1);
+    d.setMonth(d.getMonth() + n);
+  } else if (view === 'Year') {
+    d.setDate(1);
+    d.setFullYear(d.getFullYear() + n);
+  } else {
+    d.setDate(d.getDate() + n * (['Week', 'Weekly review', 'Habits'].includes(view) ? 7 : 1));
+  }
+  go(view, iso(d));
+}
+
+function goCurrentView(k) {
+  go(view, k);
+}
+
+function navAuth(v) {
+  authError = '';
+  authNotice = '';
+  go(v);
+}
+
+function setScene(v) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n >= scenes.length) return;
+  db.scene = n;
+  commit();
+}
+
+function setLaunch(checked) {
+  db.launch = Boolean(checked);
+  save();
+}
+
+function setDayField(fieldName, value) {
+  if (!day) return;
+  if (fieldName === 'energy') {
+    day.energy = Math.max(0, Math.min(100, Number(value) || 0));
+  } else if (['memory', 'grateful', 'affirm'].includes(fieldName)) {
+    day[fieldName] = String(value ?? '');
+  } else {
+    return;
+  }
+  save();
+}
+
+function weekstrip() {
+  return `<div class="week">${week(date)
+    .map((k) => btn(`<span>${esc(fmt(k, { weekday: 'short' }))}</span>${+k.slice(-2)}`, `goCurrentView('${k}')`, k === date ? 'primary' : 'plain'))
+    .join('')}</div>`;
+}
+
+// ============================================================================
+// Render shell
+// ============================================================================
+function render() {
+  cancelAnimationFrame(frame);
+  theme();
+
+  const isPublic = PUBLIC_VIEWS.has(view);
+  document.body.classList.toggle('public-mode', isPublic);
+
+  if (isPublic) {
+    $('side').innerHTML = '';
+    $('topbar').innerHTML = '';
+    $('page').innerHTML = renderPublicPage();
+    if ($('art')) startArt();
+    bindPublicHandlers();
+    return;
+  }
+
+  day = db.days[date] ??= emptyDay();
+
+  $('side').innerHTML =
+    `<b class="logo" onclick="go('Index')">✧ Glow</b>` +
+    btn('⌕　Search', 'findAll()') +
+    Object.entries(groups)
+      .map(
+        ([g, a]) =>
+          `<small>${esc(g)}</small>` +
+          a
+            .map((v) =>
+              btn(
+                `<span>${symbols[nav.indexOf(v)] || '•'}</span>${esc(v)}`,
+                `go('${v}'${v === 'Today' ? ',today()' : ''})`,
+                v === view ? 'active' : ''
+              )
+            )
+            .join('')
+      )
+      .join('') +
+    (currentUser
+      ? `<small>Session</small>${btn('<span>↪</span>Log out', 'doLogout()')}`
+      : `<small>Cloud sync</small>${btn('<span>★</span>Sign in', "go('Login')")}`);
+
+  const syncText = formatSyncLabel(syncState);
+  const syncClass = syncStatusClass(syncText);
+
+  $('topbar').innerHTML = `
+    <div class="flex">
+      ${btn('☰', "$('side').classList.toggle('open')", '', 'Menu').replace('<button', '<button id="menu"')}
+      <h2>${esc(view === 'Today' && date !== today() ? 'Day view' : view)}</h2>
+    </div>
+    <div class="flex">
+      ${btn('‹', 'shift(-1)', '', 'Previous')}
+      <input aria-label="Date" type="date" value="${esc(date)}" min="1000-01-01" max="9999-12-31" onchange="if(value&&validity.valid)goCurrentView(value)">
+      ${btn('›', 'shift(1)', '', 'Next')}
+      ${btn('Today', "go('Today',today())")}
+    </div>
+    <div class="flex">
+      <button type="button" id="syncPill" class="${esc(syncClass)}" onclick="go('Account')" title="View sync status & account">${esc(syncText)}</button>
+      <small id="xp">${esc(stats())}</small>
+      ${btn(db.dark ? '☼' : '☾', 'toggleDark()', '', 'Light / dark')}
+      ${btn('⚙', "go('Customize')", '', 'Customize')}
+      ${btn('＋ New', 'quick()', 'primary')}
+    </div>`;
+
+  $('page').innerHTML = pages();
+  if ($('art')) startArt();
+  if ($('arc')) sleepControl();
+  if (view === 'Account') bindAccountHandlers();
+  tick();
+}
+
+function toggleDark() {
+  db.dark = !db.dark;
+  commit();
+}
+
+document.addEventListener(
+  'click',
+  (e) => {
+    if (!e.target.closest('aside,#menu')) $('side').classList.remove('open');
+  },
+  true
+);
+
+// ============================================================================
+// Public Landing & Auth Views
+// ============================================================================
+function renderPublicPage() {
+  if (view === 'Landing') return landingPage();
+  if (view === 'Login') return loginPage();
+  if (view === 'Signup') return signupPage();
+  if (view === 'VerifyEmail') return verifyEmailPage();
+  if (view === 'ForgotPassword') return forgotPasswordPage();
+  if (view === 'ResetPassword') return resetPasswordPage();
+  return landingPage();
+}
+
+function configNoticeBanner() {
+  if (supabaseConfigError) {
+    return `<div class="notice err">${esc(supabaseConfigError)}</div>`;
+  }
+  if (!isSupabaseConfigured) {
+    return `<div class="notice">Cloud sync is optional and not configured yet. Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> in your <code>.env</code> file to enable accounts, or continue offline right now.</div>`;
+  }
+  return '';
+}
+
+function landingPage() {
+  return `
+    <div class="landing-wrap">
+      <div class="landing-nav">
+        <b class="logo" style="padding:0">✧ Glow Planner</b>
+        <div class="flex">
+          ${btn(db.dark ? '☼ Light' : '☾ Dark', 'toggleDark()', 'mini')}
+          ${btn('Log in', "go('Login')", 'mini')}
+          ${btn('Create account', "go('Signup')", 'primary mini')}
+        </div>
+      </div>
+
+      ${configNoticeBanner()}
+
+      <section class="landing-hero">
+        <canvas id="art"></canvas>
+        <div id="sky">
+          <h1>A calm, private home for your days.</h1>
+          <p>Track habits, water, sleep, journal notes, goals, dreams, and reading offline-first — with optional encrypted-in-transit Supabase cloud sync protected by Row Level Security.</p>
+          <div class="flex landing-actions">
+            ${btn('Create free account', "go('Signup')", 'primary')}
+            ${btn('Log in', "go('Login')")}
+            ${btn('Continue offline', 'enterGuestMode()')}
+          </div>
+        </div>
+        <div hidden id="hint"></div>
+      </section>
+
+      <div class="three" style="margin-top:20px">
+        <article>
+          <span class="feature-icon">✦</span>
+          <h3>Living scenes</h3>
+          <p class="dim">Five animated landscapes — Christmas village, Night sky, Meadow, Coral reef, and Koi pond — lighting up as you complete your habits.</p>
+        </article>
+        <article>
+          <span class="feature-icon">◌</span>
+          <h3>Offline-first always</h3>
+          <p class="dim">Every entry saves immediately to IndexedDB on your device and queues securely for sync whenever you reconnect.</p>
+        </article>
+        <article>
+          <span class="feature-icon">♡</span>
+          <h3>Private by design</h3>
+          <p class="dim">Each user account is isolated with PostgreSQL Row Level Security. Export your JSON or delete all your data anytime.</p>
+        </article>
+      </div>
+
+      <div class="footer-links">
+        <span>Glow Planner · Offline-first personal planner</span>
+        <div class="flex">
+          ${btn('Privacy Policy', 'openPrivacy()', 'plain mini')}
+          ${btn('Terms of Service', 'openTerms()', 'plain mini')}
+        </div>
+      </div>
+    </div>`;
+}
+
+function authAlerts() {
+  let out = configNoticeBanner();
+  if (authError) out += `<div class="notice err" role="alert">${esc(authError)}</div>`;
+  if (authNotice) out += `<div class="notice ok" role="status">${esc(authNotice)}</div>`;
+  return out;
+}
+
+function loginPage() {
+  return `
+    <div class="auth-wrap">
+      <div class="row" style="margin-bottom:14px">
+        <b class="logo" style="padding:0" onclick="go('Landing')">✧ Glow</b>
+        ${btn('← Back', "go('Landing')", 'mini')}
+      </div>
+      <article>
+        <h2>Log in</h2>
+        <p class="dim">Access your private planner across devices.</p>
+        ${authAlerts()}
+        <form id="loginForm">
+          ${field('email', 'Email', authDraftEmail, 'email', 'required autocomplete="email" maxlength="254"')}
+          ${field('password', 'Password', '', 'password', 'required autocomplete="current-password"')}
+          <button type="submit" class="primary" style="width:100%" ${authBusy || !isSupabaseConfigured ? 'disabled' : ''}>${authBusy ? 'Signing in…' : 'Log in'}</button>
+        </form>
+        <div class="row" style="margin-top:14px">
+          ${btn('Forgot password?', "navAuth('ForgotPassword')", 'plain mini')}
+          ${btn('Create account', "navAuth('Signup')", 'plain mini')}
+        </div>
+        <div style="margin-top:14px;border-top:var(--line);padding-top:12px">
+          <small>Coming soon (disabled until email auth is verified): Google login, GitHub login, Passkeys, MFA.</small>
+        </div>
+        <div class="center" style="margin-top:12px">${btn('Use locally without an account', 'enterGuestMode()', 'plain mini')}</div>
+      </article>
+      <div class="footer-links">
+        ${btn('Privacy Policy', 'openPrivacy()', 'plain mini')}
+        ${btn('Terms of Service', 'openTerms()', 'plain mini')}
+      </div>
+    </div>`;
+}
+
+function signupPage() {
+  return `
+    <div class="auth-wrap">
+      <div class="row" style="margin-bottom:14px">
+        <b class="logo" style="padding:0" onclick="go('Landing')">✧ Glow</b>
+        ${btn('← Back', "go('Landing')", 'mini')}
+      </div>
+      <article>
+        <h2>Create your account</h2>
+        <p class="dim">Your planner data is private to your account only.</p>
+        ${authAlerts()}
+        <form id="signupForm">
+          ${field('displayName', 'Display name (optional)', authDraftName, 'text', 'maxlength="64" autocomplete="name"')}
+          ${field('email', 'Email', authDraftEmail, 'email', 'required autocomplete="email" maxlength="254"')}
+          ${field('password', 'Password (min 10 chars, upper, lower, number)', '', 'password', 'required minlength="10" autocomplete="new-password"')}
+          ${field('confirm', 'Confirm password', '', 'password', 'required minlength="10" autocomplete="new-password"')}
+          <button type="submit" class="primary" style="width:100%" ${authBusy || !isSupabaseConfigured ? 'disabled' : ''}>${authBusy ? 'Creating account…' : 'Create account'}</button>
+        </form>
+        <div class="row" style="margin-top:14px">
+          <small>Already have an account?</small>
+          ${btn('Log in', "navAuth('Login')", 'plain mini')}
+        </div>
+      </article>
+      <div class="footer-links">
+        ${btn('Privacy Policy', 'openPrivacy()', 'plain mini')}
+        ${btn('Terms of Service', 'openTerms()', 'plain mini')}
+      </div>
+    </div>`;
+}
+
+function verifyEmailPage() {
+  return `
+    <div class="auth-wrap">
+      <article>
+        <h2>Verify your email</h2>
+        <p>We sent a confirmation link to <strong>${esc(pendingVerifyEmail || 'your email address')}</strong>. Open the link to activate your account, then return to log in.</p>
+        ${authAlerts()}
+        <div class="flex" style="margin-top:16px">
+          ${btn('Resend email', 'doResendVerification()', '')}
+          ${btn('Back to log in', "navAuth('Login')", 'primary')}
+        </div>
+      </article>
+    </div>`;
+}
+
+function forgotPasswordPage() {
+  return `
+    <div class="auth-wrap">
+      <div class="row" style="margin-bottom:14px">
+        <b class="logo" style="padding:0" onclick="go('Landing')">✧ Glow</b>
+        ${btn('← Back', "go('Login')", 'mini')}
+      </div>
+      <article>
+        <h2>Forgot password</h2>
+        <p class="dim">Enter your email and we will send a password reset link if an account exists.</p>
+        ${authAlerts()}
+        <form id="forgotForm">
+          ${field('email', 'Email', '', 'email', 'required autocomplete="email" maxlength="254"')}
+          <button type="submit" class="primary" style="width:100%" ${authBusy || !isSupabaseConfigured ? 'disabled' : ''}>Send reset link</button>
+        </form>
+      </article>
+    </div>`;
+}
+
+function resetPasswordPage() {
+  return `
+    <div class="auth-wrap">
+      <article>
+        <h2>Set a new password</h2>
+        <p class="dim">Choose a strong new password for your Glow Planner account.</p>
+        ${authAlerts()}
+        <form id="resetForm">
+          ${field('password', 'New password (min 10 chars, upper, lower, number)', '', 'password', 'required minlength="10" autocomplete="new-password"')}
+          ${field('confirm', 'Confirm new password', '', 'password', 'required minlength="10" autocomplete="new-password"')}
+          <button type="submit" class="primary" style="width:100%" ${authBusy ? 'disabled' : ''}>Update password</button>
+        </form>
+      </article>
+    </div>`;
+}
+
+function bindPublicHandlers() {
+  const loginForm = $('loginForm');
+  if (loginForm) {
+    loginForm.onsubmit = async (e) => {
+      e.preventDefault();
+      authError = '';
+      authNotice = '';
+      const a = Object.fromEntries(new FormData(e.target));
+      authDraftEmail = String(a.email || '').trim();
+      authBusy = true;
+      render();
+      try {
+        const res = await signInWithEmail(a.email, a.password);
+        if (!res.ok) {
+          authError = res.error;
+          return;
+        }
+        await handleAuthenticatedSession(res.session);
+      } catch {
+        authError = 'Could not sign in right now. Please try again.';
+      } finally {
+        authBusy = false;
+        if (PUBLIC_VIEWS.has(view)) render();
+      }
+    };
+  }
+
+  const signupForm = $('signupForm');
+  if (signupForm) {
+    signupForm.onsubmit = async (e) => {
+      e.preventDefault();
+      authError = '';
+      authNotice = '';
+      const a = Object.fromEntries(new FormData(e.target));
+      authDraftName = String(a.displayName || '');
+      authDraftEmail = String(a.email || '').trim();
+      if (a.password !== a.confirm) {
+        authError = 'Passwords do not match.';
+        render();
+        return;
+      }
+      const pwErr = validatePassword(a.password);
+      if (pwErr) {
+        authError = pwErr;
+        render();
+        return;
+      }
+      authBusy = true;
+      render();
+      try {
+        const res = await signUpWithEmail(a.email, a.password, a.displayName);
+        if (!res.ok) {
+          authError = res.error;
+          return;
+        }
+        pendingVerifyEmail = authDraftEmail.toLowerCase();
+        if (res.needsVerification) {
+          authNotice = 'If this email can be registered, a verification link has been sent.';
+          view = 'VerifyEmail';
+        } else {
+          const s = await getCurrentSession();
+          if (s) await handleAuthenticatedSession(s);
+        }
+      } catch {
+        authError = 'Could not create your account right now. Please try again.';
+      } finally {
+        authBusy = false;
+        if (PUBLIC_VIEWS.has(view)) render();
+      }
+    };
+  }
+
+  const forgotForm = $('forgotForm');
+  if (forgotForm) {
+    forgotForm.onsubmit = async (e) => {
+      e.preventDefault();
+      authError = '';
+      authNotice = '';
+      const a = Object.fromEntries(new FormData(e.target));
+      authBusy = true;
+      render();
+      const res = await requestPasswordReset(a.email);
+      authBusy = false;
+      if (res.ok) authNotice = res.message;
+      else authError = res.error;
+      render();
+    };
+  }
+
+  const resetForm = $('resetForm');
+  if (resetForm) {
+    resetForm.onsubmit = async (e) => {
+      e.preventDefault();
+      authError = '';
+      authNotice = '';
+      const a = Object.fromEntries(new FormData(e.target));
+      if (a.password !== a.confirm) {
+        authError = 'Passwords do not match.';
+        render();
+        return;
+      }
+      authBusy = true;
+      render();
+      const res = await updatePassword(a.password);
+      authBusy = false;
+      if (!res.ok) {
+        authError = res.error;
+        render();
+        return;
+      }
+      recoveryMode = false;
+      authNotice = 'Your password has been updated.';
+      toast('Password updated');
+      const s = await getCurrentSession();
+      if (s) await handleAuthenticatedSession(s);
+      else go('Login');
+    };
+  }
+}
+
+async function doResendVerification() {
+  if (!pendingVerifyEmail) {
+    authError = 'Return to signup or login to enter your email.';
+    render();
+    return;
+  }
+  const res = await resendVerificationEmail(pendingVerifyEmail);
+  if (res.ok) authNotice = 'Verification email sent.';
+  else authError = res.error;
+  render();
+}
+
+async function enterGuestMode() {
+  guestMode = true;
+  currentUser = null;
+  currentSession = null;
+  const cached = await loadLocalState('guest');
+  const legacy = readLegacyLocalData();
+  if (legacy) db = legacy;
+  else if (cached?.data && validatePlannerData(cached.data)) db = cached.data;
+  else db = createDefaultPlannerState();
+  view = db.launch ? 'Index' : 'Today';
+  render();
+}
+
+async function handleAuthenticatedSession(session) {
+  currentSession = session;
+  currentUser = session?.user || null;
+  guestMode = false;
+  if (!currentUser) return;
+
+  const scope = `user:${currentUser.id}`;
+  const localRec = await loadLocalState(scope);
+  let baseState = localRec?.data && validatePlannerData(localRec.data) ? localRec.data : createDefaultPlannerState();
+
+  try {
+    userProfile = await fetchOwnProfile(currentUser.id);
+    if (isOnline()) {
+      const pulled = await pullFullStateFromSupabase(currentUser.id, baseState, localRec?.updatedAt || null);
+      if (pulled.state && validatePlannerData(pulled.state)) {
+        baseState = pulled.state;
+        await saveLocalState(scope, baseState, pulled.remoteUpdatedAt || new Date().toISOString());
+      }
+      await refreshPendingCount(scope);
+      if (syncState.pendingCount > 0) {
+        flushSyncQueue(scope, currentUser.id, () => db).catch(() => {});
+      }
+    }
+  } catch {
+    warn('Working offline — showing your last locally saved planner.');
+  }
+
+  db = baseState;
+  lastSyncAt = await getMeta(`lastSync:${scope}`);
+
+  if (recoveryMode) {
+    view = 'ResetPassword';
+    render();
+    return;
+  }
+
+  view = db.launch ? 'Index' : 'Today';
+  render();
+
+  // Check if local GlowPlanner.v2 data exists and hasn't been offered for migration yet
+  await maybePromptMigration(currentUser.id);
+}
+
+async function doLogout() {
+  const confirmed = await askConfirm('Log out', 'Are you sure you want to log out of your Glow Planner account?', 'Log out');
+  if (!confirmed) return;
+  await signOutAccount();
+  currentSession = null;
+  currentUser = null;
+  userProfile = null;
+  guestMode = false;
+  db = createDefaultPlannerState();
+  day = null;
+  authNotice = '';
+  authError = '';
+  view = 'Landing';
+  render();
+  toast('Logged out');
+}
+
+// ============================================================================
+// Migration Flow (GlowPlanner.v2 -> Supabase account, idempotent)
+// ============================================================================
+async function maybePromptMigration(userId) {
+  if (migrationPromptOpen) return;
+  const legacy = readLegacyLocalData();
+  if (!hasMeaningfulPlannerData(legacy)) return;
+  const status = await getMeta(`migrated:${userId}`);
+  if (status === 'imported' || status === 'skipped') return;
+
+  migrationPromptOpen = true;
+  popup(
+    'Import local planner data?',
+    `<p>We found existing planner entries saved locally on this browser (<code>GlowPlanner.v2</code>).</p>
+     <p class="dim">Importing merges them securely into your account using deterministic IDs so re-running never creates duplicates.</p>
+     <div class="flex" style="margin-top:16px;justify-content:flex-end">
+       <button type="button" id="migSkip">Skip</button>
+       <button type="button" id="migExport">Export first</button>
+       <button type="button" id="migImport" class="primary">Import into account</button>
+     </div>`
+  );
+
+  $('migSkip').onclick = async () => {
+    await setMeta(`migrated:${userId}`, 'skipped');
+    migrationPromptOpen = false;
+    closePop();
+  };
+  $('migExport').onclick = () => {
+    downloadJson(legacy, `Glow-Local-Before-Import-${today()}.json`);
+    toast('Local backup exported');
+  };
+  $('migImport').onclick = async () => {
+    const btnEl = $('migImport');
+    btnEl.disabled = true;
+    btnEl.textContent = 'Importing…';
+    try {
+      const merged = mergeLocalIntoCurrent(db, legacy);
+      db = merged;
+      await saveLocalState(`user:${userId}`, db);
+      await pushFullStateToSupabase(db, userId);
+      await setMeta(`migrated:${userId}`, 'imported');
+      await setMeta(`lastSync:user:${userId}`, new Date().toISOString());
+      lastSyncAt = new Date().toISOString();
+      migrationPromptOpen = false;
+      closePop();
+      render();
+      toast('Local data imported safely');
+    } catch {
+      btnEl.disabled = false;
+      btnEl.textContent = 'Import into account';
+      toast('Import failed — please try again online');
+    }
+  };
+  $('modal').onclose = () => {
+    migrationPromptOpen = false;
+  };
+}
+
+function mergeLocalIntoCurrent(current, legacy) {
+  const out = structuredClone(current);
+  if (!out.name && legacy.name) out.name = legacy.name;
+
+  const habitMap = new Map(out.habits.map((h) => [h.id, h]));
+  for (const h of legacy.habits || []) {
+    if (!habitMap.has(h.id)) habitMap.set(h.id, h);
+  }
+  out.habits = Array.from(habitMap.values());
+
+  const itemMap = new Map(out.items.map((x) => [x.id, x]));
+  for (const x of legacy.items || []) {
+    if (!itemMap.has(x.id)) itemMap.set(x.id, x);
+  }
+  out.items = Array.from(itemMap.values());
+
+  for (const [k, ld] of Object.entries(legacy.days || {})) {
+    const existing = out.days[k] || emptyDay();
+    out.days[k] = {
+      ...existing,
+      ...ld,
+      done: { ...(existing.done || {}), ...(ld.done || {}) },
+      care: Array.from(new Set([...(existing.care || []), ...(ld.care || [])])),
+      water: Math.max(existing.water || 0, ld.water || 0),
+      sleep: existing.sleep ?? ld.sleep ?? null,
+      note: existing.note || ld.note || '',
+      memory: existing.memory || ld.memory || '',
+      grateful: existing.grateful || ld.grateful || '',
+    };
+  }
+
+  for (const [wk, r] of Object.entries(legacy.reviews || {})) {
+    out.reviews[wk] = { ...(r || {}), ...(out.reviews[wk] || {}) };
+  }
+  return out;
+}
+
+// ============================================================================
+// Account Settings, Export, Deletion, Legal Modals
+// ============================================================================
+function accountPage() {
+  const caps = getAuthCapabilities();
+  const email = currentUser?.email || '';
+  const tz = userProfile?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const displayName = userProfile?.display_name || db.name || '';
+  const syncText = `${formatSyncLabel(syncState)}${syncState.pendingCount ? ` (${syncState.pendingCount} pending)` : ''}`;
+
+  if (!currentUser) {
+    return `
+      <div class="two">
+        <article>
+          ${title('Account & cloud sync')}
+          <p class="dim">You are currently using Glow Planner locally on this device. All changes save to IndexedDB and <code>GlowPlanner.v2</code>.</p>
+          ${configNoticeBanner()}
+          <div class="flex" style="margin-top:12px">
+            ${btn('Create account', "go('Signup')", 'primary')}
+            ${btn('Log in', "go('Login')")}
+            ${btn('Export local JSON', 'backup()')}
+          </div>
+        </article>
+        <article>
+          ${title('Privacy & stored data')}
+          <p class="dim">In local mode, no planner entries leave your browser. No analytics or third-party tracking scripts are loaded.</p>
+          <div class="flex">
+            ${btn('Privacy Policy', 'openPrivacy()', 'mini')}
+            ${btn('Terms of Service', 'openTerms()', 'mini')}
+          </div>
+        </article>
+      </div>`;
+  }
+
+  return `
+    <div class="two">
+      <article>
+        ${title('Profile')}
+        <p><small>Signed in as</small><br><strong>${esc(email)}</strong></p>
+        <form id="profileForm">
+          ${field('displayName', 'Display name', displayName, 'text', 'maxlength="64"')}
+          ${field('timezone', 'Timezone', tz, 'text', 'maxlength="64"')}
+          <div class="row">
+            <button type="submit" class="primary">Save profile</button>
+            ${btn('Log out', 'doLogout()')}
+          </div>
+        </form>
+      </article>
+
+      <article>
+        ${title('Sync & offline status')}
+        <p><strong id="accountSyncText">${esc(syncText)}</strong></p>
+        <p class="dim">Strategy: offline-first with IndexedDB queue and last-write-wins using <code>updated_at</code> timestamps. Conflicting edits are backed up rather than silently deleted.</p>
+        ${lastSyncAt ? `<small>Last synced: ${esc(new Date(lastSyncAt).toLocaleString())}</small>` : ''}
+        ${syncState.lastError ? `<div class="notice err">${esc(syncState.lastError)}</div>` : ''}
+        <div class="flex" style="margin-top:12px">
+          ${btn('Sync now', 'manualSyncNow()', 'primary')}
+          ${btn('View conflicts', 'openConflicts()')}
+          ${btn('Import local GlowPlanner.v2', 'manualMigration()')}
+        </div>
+      </article>
+
+      <article>
+        ${title('Change password')}
+        <p class="dim">Re-authentication is required before changing your password.</p>
+        <form id="changePwForm">
+          ${field('currentPassword', 'Current password', '', 'password', 'required autocomplete="current-password"')}
+          ${field('newPassword', 'New password (min 10 chars, upper, lower, number)', '', 'password', 'required minlength="10" autocomplete="new-password"')}
+          <button type="submit" class="primary">Update password</button>
+        </form>
+      </article>
+
+      <article>
+        ${title('Data & privacy')}
+        <p class="dim">Download a JSON copy of your account data at any time. No third-party analytics run unless you explicitly opt in.</p>
+        <label><input type="checkbox" id="analyticsOptIn" ${db.analyticsEnabled ? 'checked' : ''}> Optional privacy-respecting analytics (off by default)</label>
+        <div class="flex" style="margin-top:10px">
+          ${btn('Export my data (JSON)', 'doAccountExport()', 'primary')}
+          ${btn('Privacy Policy', 'openPrivacy()', 'mini')}
+          ${btn('Terms of Service', 'openTerms()', 'mini')}
+        </div>
+        <div style="margin-top:18px;padding-top:14px;border-top:var(--line)">
+          <h3>Delete account</h3>
+          <p class="dim">Permanently removes your planner records from Supabase and clears your local account cache.</p>
+          ${btn('Delete account…', 'openDeleteAccountModal()', 'danger')}
+        </div>
+      </article>
+
+      <article class="wide">
+        ${title('Security roadmap')}
+        <p class="dim">These sign-in methods are intentionally kept disabled until email authentication is verified in production.</p>
+        <div class="future-row"><span>Google login (OAuth)</span><span class="muted-tag">${caps.googleLogin ? 'Enabled' : 'Planned'}</span></div>
+        <div class="future-row"><span>GitHub login (OAuth)</span><span class="muted-tag">${caps.githubLogin ? 'Enabled' : 'Planned'}</span></div>
+        <div class="future-row"><span>Passkeys (WebAuthn)</span><span class="muted-tag">${caps.passkeys ? 'Enabled' : 'Planned'}</span></div>
+        <div class="future-row"><span>Multi-factor authentication (TOTP)</span><span class="muted-tag">${caps.mfa ? 'Enabled' : 'Planned'}</span></div>
+        <div class="future-row"><span>Login activity &amp; session management</span><span class="muted-tag">${caps.sessionManagement ? 'Enabled' : 'Planned'}</span></div>
+      </article>
+    </div>`;
+}
+
+function bindAccountHandlers() {
+  const pf = $('profileForm');
+  if (pf) {
+    pf.onsubmit = async (e) => {
+      e.preventDefault();
+      const a = Object.fromEntries(new FormData(e.target));
+      const res = await updateOwnProfile(currentUser.id, { displayName: a.displayName, timezone: a.timezone });
+      if (!res.ok) {
+        toast(res.error);
+        return;
+      }
+      db.name = String(a.displayName || '').trim().slice(0, 64);
+      userProfile = { ...(userProfile || {}), display_name: db.name, timezone: a.timezone };
+      save();
+      toast('Profile saved');
+      render();
+    };
+  }
+
+  const pwf = $('changePwForm');
+  if (pwf) {
+    pwf.onsubmit = async (e) => {
+      e.preventDefault();
+      const a = Object.fromEntries(new FormData(e.target));
+      const check = await reauthenticateWithPassword(currentUser.email, a.currentPassword);
+      if (!check.ok) {
+        toast(check.error);
+        return;
+      }
+      const res = await updatePassword(a.newPassword);
+      if (!res.ok) {
+        toast(res.error);
+        return;
+      }
+      e.target.reset();
+      toast('Password updated');
+    };
+  }
+
+  const ao = $('analyticsOptIn');
+  if (ao) {
+    ao.onchange = () => {
+      db.analyticsEnabled = ao.checked;
+      save();
+      toast(ao.checked ? 'Analytics preference saved (none active)' : 'Analytics disabled');
+    };
+  }
+}
+
+async function manualSyncNow() {
+  if (!currentUser) return;
+  await enqueueSnapshotSync(currentScope(), db, currentUser.id);
+  await flushSyncQueue(currentScope(), currentUser.id, () => db);
+  lastSyncAt = await getMeta(`lastSync:${currentScope()}`);
+  toast(formatSyncLabel(getSyncState()));
+  if (view === 'Account') render();
+}
+
+async function manualMigration() {
+  if (!currentUser) return;
+  await setMeta(`migrated:${currentUser.id}`, 'pending');
+  const legacy = readLegacyLocalData();
+  if (!hasMeaningfulPlannerData(legacy)) {
+    toast('No local GlowPlanner.v2 entries found');
+    return;
+  }
+  await maybePromptMigration(currentUser.id);
+}
+
+async function openConflicts() {
+  const list = await listConflicts(currentScope());
+  if (!list.length) {
+    popup('Sync conflicts', '<p class="dim">No conflict snapshots saved. Your local and cloud records are clean.</p>');
+    return;
+  }
+  popup(
+    'Saved conflict snapshots',
+    list
+      .map(
+        (c) => `<div class="notice"><strong>Kept: ${esc(c.winner)}</strong><br><small>Local: ${esc(c.localUpdatedAt)} · Cloud: ${esc(c.remoteUpdatedAt)}</small><br><small>${esc(c.note || '')}</small></div>`
+      )
+      .join('')
+  );
+}
+
+async function doAccountExport() {
+  toast('Preparing export…');
+  const data = await exportAccountData(currentUser?.id || null, db);
+  downloadJson(data, `Glow-Account-Export-${today()}.json`);
+  toast('Account export downloaded');
+}
+
+function openDeleteAccountModal() {
+  popup(
+    'Delete account & data',
+    `<p>This permanently deletes your habits, journals, water and sleep logs, tasks, goals, dreams, library books, and settings.</p>
+     <form id="deleteAccForm">
+       ${field('password', 'Confirm your current password', '', 'password', 'required autocomplete="current-password"')}
+       ${field('confirmText', 'Type DELETE to confirm', '', 'text', 'required autocomplete="off" placeholder="DELETE"')}
+       <div class="row" style="justify-content:flex-end">
+         <button type="button" onclick="closePop()">Cancel</button>
+         <button type="submit" class="danger">Permanently delete</button>
+       </div>
+     </form>`
+  );
+
+  $('deleteAccForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const a = Object.fromEntries(new FormData(e.target));
+    if (String(a.confirmText || '').trim() !== 'DELETE') {
+      toast('Type DELETE exactly to confirm');
+      return;
+    }
+    const reauth = await reauthenticateWithPassword(currentUser.email, a.password);
+    if (!reauth.ok) {
+      toast(reauth.error);
+      return;
+    }
+    const res = await deleteAccountAndData(currentUser);
+    closePop();
+    if (!res.ok) {
+      showNotice('Deletion failed', res.error);
+      return;
+    }
+    currentUser = null;
+    currentSession = null;
+    userProfile = null;
+    guestMode = false;
+    db = createDefaultPlannerState();
+    view = 'Landing';
+    render();
+    showNotice('Account deleted', res.message);
+  };
+}
+
+function openPrivacy() {
+  popup(
+    'Privacy Policy (Placeholder)',
+    `<p><strong>What Glow Planner stores:</strong> your profile name, timezone, planner preferences, habits, habit logs, water and sleep logs, journal notes, memories, moods, gratitude entries, tasks, goals, dreams, library books, meals, workouts, groceries, self-care logs, and weekly reviews.</p>
+     <p><strong>Local mode:</strong> data stays inside your browser (IndexedDB / localStorage).</p>
+     <p><strong>Cloud account mode:</strong> data is stored in your Supabase PostgreSQL project with Row Level Security so only your authenticated account can read or modify your rows.</p>
+     <p><strong>No silent tracking:</strong> Glow Planner does not load third-party analytics or advertising trackers.</p>
+     <p class="dim">Replace this placeholder with your final legal privacy policy before public launch.</p>`,
+    true
+  );
+}
+
+function openTerms() {
+  popup(
+    'Terms of Service (Placeholder)',
+    `<p>Glow Planner is provided as a personal productivity and reflection tool. You retain ownership of all entries you write and may export or delete them at any time.</p>
+     <p>Please keep regular JSON backups of important entries. Do not store payment card numbers, government IDs, or medical secrets inside planner notes.</p>
+     <p class="dim">Replace this placeholder with your final legal terms of service before public launch.</p>`,
+    true
+  );
+}
+
+function downloadJson(obj, filename) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' }));
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+// ============================================================================
+// Planner CRUD & Widgets (original Glow Planner preserved, XSS-hardened)
+// ============================================================================
+function quick() {
+  popup(
+    'Add to planner',
+    '<div class="two">' +
+      [
+        'Tasks',
+        'Events',
+        'Goals',
+        'Dreams',
+        'Projects',
+        'Library',
+        'Notebook',
+        'Meals',
+        'Workouts',
+        'Groceries',
+        'Self care',
+        'Important dates',
+      ]
+        .map((v) => btn(`＋ ${esc(v)}`, `edit('${v}')`))
+        .join('') +
+      btn('＋ Habit', 'habitEdit()') +
+      '</div>'
+  );
+}
+
+function edit(rawKind, rawId = '', k = date) {
+  const kind = sanitizeItemKind(rawKind);
+  if (!kind) return;
+  const id = rawId ? safeId(rawId) : '';
+  const safeK = safeDate(k) ? k : date;
+
+  const x = (id && byId(id)) || {
+    name: '',
+    date: safeK,
+    time: '',
+    note: '',
+    value: 0,
+    target: kind === 'Library' ? 250 : 100,
+    unit: '',
+    tag: '',
+    rate: 20,
+  };
+  const book = kind === 'Library';
+  const metric = ['Goals', 'Projects', 'Library'].includes(kind);
+  const timed = ['Tasks', 'Events', 'Workouts', 'Meals', 'Important dates'].includes(kind);
+
+  form(
+    esc(kind),
+    field('name', book ? 'Book title' : 'Name', x.name, 'text', 'required maxlength="120"') +
+      field('date', metric ? 'Start date' : 'Date', x.date, 'date', 'required min="1000-01-01" max="9999-12-31"') +
+      (timed ? field('time', 'Time', x.time, 'time', kind === 'Events' ? 'required' : '') : '') +
+      field(
+        'tag',
+        book
+          ? 'Author'
+          : kind === 'Meals'
+            ? 'Meal · breakfast, lunch, dinner…'
+            : kind === 'Groceries'
+              ? 'Quantity'
+              : kind === 'Workouts'
+                ? 'Duration / sets'
+                : 'Category or project',
+        x.tag,
+        'text',
+        'maxlength="120"'
+      ) +
+      (metric
+        ? field('target', book ? 'Total pages' : 'Target', x.target, 'number', 'min="1" required') +
+          field('value', book ? 'Pages read' : 'Current progress', x.value, 'number', 'min="0" required') +
+          (book ? field('rate', 'Pages per day', x.rate, 'number', 'min="1" required') : field('unit', 'Unit', x.unit, 'text', 'maxlength="40"'))
+        : '') +
+      area('note', book ? 'Reading notes' : 'Notes', x.note),
+    (a) => {
+      const target = Math.max(1, Number(a.target || 100));
+      const o = {
+        ...x,
+        ...a,
+        id: id || uid(),
+        kind,
+        target,
+        value: Math.max(0, Math.min(Number(a.value || 0), target)),
+        rate: Math.max(1, Number(a.rate || 20)),
+      };
+      if (id && byId(id)) Object.assign(x, o);
+      else db.items.push(o);
+      toast(`Saved · ${kind}`);
+    },
+    id ? btn('Delete', `removeItem('${id}')`, 'mini') : ''
+  );
+}
+
+async function removeItem(rawId) {
+  const id = safeId(rawId);
+  if (!id) return;
+  const target = byId(id);
+  if (!target) return;
+  const ok = await askConfirm('Delete entry', 'Delete this entry from your planner?', 'Delete', true);
+  if (!ok) return;
+  db.items = db.items.filter((x) => x.id !== id);
+  commit();
+  if (currentUser) {
+    deleteRemoteItemByClientId(target.kind, id, currentUser.id).catch(() => {});
+  }
+}
+
+function toggle(rawId) {
+  const id = safeId(rawId);
+  const x = id ? byId(id) : null;
+  if (!x) return;
+  if (x.kind === 'Self care') {
+    const removing = day.care.includes(id);
+    day.care = removing ? day.care.filter((i) => i !== id) : [...day.care, id];
+    if (removing && currentUser) {
+      deleteRemoteSelfCareLog(id, date, currentUser.id).catch(() => {});
+    }
+  } else {
+    x.checked = !x.checked;
+  }
+  commit();
+}
+
+function step(rawId, n) {
+  const id = safeId(rawId);
+  const x = id ? byId(id) : null;
+  if (!x) return;
+  x.value = Math.max(0, Math.min(x.target, x.value + n));
+  commit();
+}
+
+function entry(x, carry = false) {
+  const id = safeId(x.id);
+  const kind = sanitizeItemKind(x.kind);
+  if (!id || !kind) return '';
+  const metric = ['Goals', 'Projects'].includes(kind);
+  const c = kind === 'Self care' ? day.care.includes(id) : Boolean(x.checked);
+  return `<div class="item">
+    ${metric ? '' : btn(c ? '✓' : '', `toggle('${id}')`, `check ${c ? 'checked' : ''}`, `Toggle ${x.name}`)}
+    <div class="grow">
+      <div class="${c ? 'done' : ''}">${esc(x.name)}</div>
+      <small>${esc([carry || ['Important dates', 'Notebook', 'Groceries'].includes(kind) ? x.date : '', x.time, x.tag].filter(Boolean).join(' · '))}</small>
+      ${x.note ? `<div style="white-space:pre-wrap" class="dim">${esc(x.note)}</div>` : ''}
+      ${metric ? bar(pct(x.value, x.target)) + `<small>${esc(x.value)} / ${esc(x.target)} ${esc(x.unit)} · ${pct(x.value, x.target)}%</small>` : ''}
+    </div>
+    ${metric ? btn('−', `step('${id}',-1)`, 'mini') + btn('+1', `step('${id}',1)`, 'mini') : ''}
+    ${carry ? btn('Move', `moveItemToToday('${id}')`, 'mini') : ''}
+    ${btn('⋯', `edit('${kind}','${id}')`, 'plain', 'Edit or delete')}
+  </div>`;
+}
+
+function moveItemToToday(rawId) {
+  const x = byId(safeId(rawId));
+  if (!x) return;
+  x.date = date;
+  commit();
+}
+
+function card(kind, a, heading = kind, k = date) {
+  const sk = sanitizeItemKind(kind);
+  const sd = safeDate(k) ? k : date;
+  return `<article>${title(heading, sk ? btn('＋', `edit('${sk}','','${sd}')`, 'mini', `Add ${sk}`) : '')}${
+    a.length ? a.map((x) => entry(x)).join('') : '<small>No entries yet</small>'
+  }</article>`;
+}
+
+function habitEdit(rawId = '') {
+  const id = rawId ? safeId(rawId) : '';
+  const h = id ? db.habits.find((x) => x.id === id) : null;
+  form(
+    'Habit',
+    field('name', 'Habit name', h?.name || '', 'text', 'required maxlength="45"') +
+      `<small>${h ? 'Renaming applies to your history. Archiving stops tracking from the selected date.' : `Starts on ${esc(date)}.`}</small>`,
+    (a) => {
+      const cleanName = String(a.name || '').trim().slice(0, 45);
+      if (!cleanName) return;
+      if (h) h.name = cleanName;
+      else db.habits.push({ id: uid(), name: cleanName, start: date, type: '' });
+    },
+    h ? btn('Archive', `archive('${id}')`) : ''
+  );
+}
+
+function archive(rawId) {
+  const id = safeId(rawId);
+  if (hab(date).length < 2) {
+    showNotice('Cannot archive', 'Keep at least one active habit.');
+    return;
+  }
+  const h = db.habits.find((x) => x.id === id);
+  if (!h) return;
+  h.end = date;
+  closePop();
+  commit();
+}
+
+function flip(rawId, k = date) {
+  const id = safeId(rawId);
+  const safeK = safeDate(k) ? k : date;
+  const d = (db.days[safeK] ??= emptyDay());
+  const h = db.habits.find((x) => x.id === id);
+  if (!h) return;
+  if (h.type === 'journal') {
+    go('Journal', safeK);
+    $('note')?.focus();
+    return;
+  }
+  if (h.type === 'water') d.water = done(h, d) ? Math.max(0, db.water - 1) : db.water;
+  else if (h.type === 'sleep') d.sleep = done(h, d) ? null : db.sleep;
+  else d.done[id] = !d.done[id];
+  previous = done(h, d) ? id : null;
+  commit();
+  if (previous && num(safeK) === hab(safeK).length) toast('✦ All habits complete!');
+}
+
+function habits() {
+  return `<article class="wide">${title(
+    db.scene === 2 ? 'Habit garden' : 'Habits',
+    `<div class="flex"><small>${num(date)} of ${hab(date).length} done</small>${link('Weekly tracker', 'Habits')}${btn('＋', 'habitEdit()', 'mini', 'New habit')}</div>`
+  )}<div class="habitgrid">${hab(date)
+    .map(
+      (h, i) => `<button type="button" class="habit ${done(h, day) ? 'on' : ''}" style="--tone:${colors[i % 8]}" onclick="flip('${safeId(h.id)}')" aria-pressed="${done(h, day)}">
+        <div class="flex"><i>${done(h, day) ? '✓' : ''}</i><small>${streak(h)} d</small></div>
+        <strong>${esc(h.name)}<br><small>${h.type === 'water' ? `${day.water} / ${db.water}` : h.type === 'sleep' ? `${day.sleep ?? '–'} h` : done(h, day) ? 'Done' : 'Open'}</small></strong>
+        <span class="token">${icons[db.scene]}</span>
+      </button>`
+    )
+    .join('')}</div></article>`;
+}
+
+function duck() {
+  return `<svg width="48" height="46" viewBox="0 0 50 46"><ellipse cx="24" cy="33" rx="21" ry="11" fill="#ffca51"/><ellipse cx="19" cy="34" rx="11" ry="6" fill="#f4a53b"/><circle cx="31" cy="19" r="13" fill="#ffdb64"/><ellipse cx="43" cy="23" rx="6" ry="3" fill="#ef8543"/><circle cx="35" cy="18" r="2" fill="#373043"/><circle cx="29" cy="22" r="3" fill="#f3ac69"/><path d="M17 14 Q24 -4 41 11Z" fill="#58aed9"/><rect x="16" y="10" width="27" height="5" rx="3" fill="#82d6f3"/><circle cx="26" cy="4" r="3" fill="white"/></svg>`;
+}
+
+function water() {
+  return `<article id="water">${title('Drink water', `<small id="wc">${day.water} / ${db.water} glasses</small>`)}
+    <div class="glass"><div class="fill" style="height:${Math.min(100, (day.water / db.water) * 100)}%;overflow:hidden"></div>
+    <span class="duck" style="bottom:${Math.min(92, (day.water / db.water) * 100) - 4}%">${day.water >= db.water ? '🍋' : duck()}</span></div>
+    <div class="flex center" style="justify-content:center">${btn('−', 'drink(-1)', '', 'Remove glass')}${btn('＋ Pour a glass', 'drink(1)', 'primary')}</div>
+    <div class="center" style="font-size:11px;letter-spacing:3px;margin-top:8px;color:#69acd9">${seq(db.water).map((i) => (i < day.water ? '◆' : '◇')).join('')}</div></article>`;
+}
+
+function drink(n) {
+  const old = day.water;
+  day.water = Math.min(99, Math.max(0, old + n));
+  commit();
+  const g = document.querySelector('.glass');
+  if (g && g.firstChild) {
+    const f = g.firstChild;
+    f.style.height = `${Math.min(100, (old / db.water) * 100)}%`;
+    void g.offsetWidth;
+    f.style.height = `${Math.min(100, (day.water / db.water) * 100)}%`;
+    if (n > 0) g.classList.add('pour');
+  }
+  if (day.water === db.water && n > 0) toast('Water goal reached!');
+}
+
+function chart(fn, k = date) {
+  return `<div class="chart">${week(k)
+    .map((a) => {
+      const [v, t] = fn(a);
+      return `<div>${esc(t)}<i style="height:${Math.min(100, v) * 0.58}px"></i>${esc(fmt(a, { weekday: 'short' }))}</div>`;
+    })
+    .join('')}</div>`;
+}
+
+function sleep() {
+  return `<article class="sleep">${title('Sleep', '<small id="restLabel"></small>')}
+    <svg id="arc" viewBox="0 0 220 116">
+      <path d="M20 105 A90 90 0 0 1 200 105" fill="none" stroke="#afa7ed88" stroke-width="6"/>
+      <path id="trail" d="M20 105 A90 90 0 0 1 200 105" fill="none" stroke="#e0cffa" stroke-width="6" pathLength="100"/>
+      <g id="moon"><circle r="21" fill="#ffffff29"/><circle r="13" fill="#fff9da"/><circle r="4" cx="-4" cy="-4" fill="#dbd6dc"/></g>
+      <text id="hours" x="110" y="82" text-anchor="middle" font-family="Georgia" font-size="24" fill="white"></text>
+      <text x="110" y="101" text-anchor="middle" font-size="11" fill="white">Drag the moon</text>
+    </svg>
+    <input aria-label="Sleep duration" type="range" id="slider" min="0" max="12" step=".25" oninput="rest(+value)" onchange="commit()">
+    <div id="restChart"></div></article>`;
+}
+
+function rest(x) {
+  day.sleep = x;
+  save();
+  const v = x ?? 6;
+  $('hours').textContent = x === null ? '–' : `${v} h`;
+  $('restLabel').textContent = x === null ? `Goal · ${db.sleep} h` : x >= db.sleep ? 'Goal reached' : `${db.sleep - x} h to goal`;
+  $('slider').value = v;
+  $('trail').setAttribute('stroke-dasharray', `${((x || 0) / 12) * 100} 100`);
+  $('moon').setAttribute(
+    'transform',
+    `translate(${110 - 90 * Math.cos((v * Math.PI) / 12)} ${105 - 90 * Math.sin((v * Math.PI) / 12)})`
+  );
+  $('restChart').innerHTML = chart((k) => [pct(read(k).sleep, 12), read(k).sleep ?? '–']);
+}
+
+function sleepControl() {
+  rest(day.sleep);
+  const a = $('arc');
+  const drag = (e) => {
+    const b = a.getBoundingClientRect();
+    const h = Math.round((48 * Math.atan2(Math.max(0, b.top + (105 * b.width) / 220 - e.clientY), b.left + b.width / 2 - e.clientX)) / Math.PI) / 4;
+    rest(Math.max(0, Math.min(12, h)));
+  };
+  a.onpointerdown = (e) => {
+    a.setPointerCapture(e.pointerId);
+    drag(e);
+  };
+  a.onpointermove = (e) => {
+    if (a.hasPointerCapture(e.pointerId)) drag(e);
+  };
+  a.onlostpointercapture = () => commit();
+}
+
+function journal() {
+  return `<article class="wide">${title('Daily journal', btn('Print / Save PDF', 'printNote()', 'mini'))}
+    <textarea rows="4" aria-label="Journal" placeholder="One honest line about today…" id="note" oninput="updateJournalNote(value)" onchange="refreshNote()">${esc(day.note)}</textarea>
+    ${area('memory', 'A moment to remember', day.memory, 2).replace('<textarea', '<textarea oninput="setDayField(\'memory\',value)"')}
+    <div class="row">${btn('Save journal', 'saveJournalClick()', 'primary')}${btn('History', 'historyList()')}</div></article>`;
+}
+
+function updateJournalNote(value) {
+  day.note = value;
+  save();
+  const xpEl = $('xp');
+  if (xpEl) xpEl.textContent = stats();
+}
+
+function saveJournalClick() {
+  commit();
+  toast(failed ? 'Temporary only' : formatSyncLabel(syncState));
+}
+
+function refreshNote() {
+  const a = document.querySelector('.habitgrid');
+  if (a) {
+    a.parentElement.outerHTML = habits();
+    if ($('art')) {
+      $('art').parentElement.outerHTML = hero();
+      startArt();
+    }
+  }
+}
+
+function historyList() {
+  const html =
+    Object.keys(db.days)
+      .sort()
+      .reverse()
+      .filter((k) => safeDate(k) && (read(k).note || read(k).memory))
+      .map((k) => `<p>${btn(esc(k), `go('Journal','${k}')`)} ${esc((read(k).note || read(k).memory).slice(0, 80))}</p>`)
+      .join('') || 'No entries yet';
+  popup('Journal history', html);
+}
+
+function printNote() {
+  const el = document.createElement('div');
+  el.style.whiteSpace = 'pre-wrap';
+  el.textContent = `${fmt(date)} · ${date.slice(0, 4)}\n\n${day.note}\n\n${day.memory || ''}\n\n${day.grateful || ''}`;
+  document.body.append(el);
+  document.querySelector('main').hidden = true;
+  $('side').style.display = 'none';
+  window.print();
+  el.remove();
+  document.querySelector('main').hidden = false;
+  $('side').style.display = '';
+}
+
+function mood() {
+  return `<article>${title('How do you feel?')}
+    <div class="row">${['Bad', 'Low', 'Okay', 'Good', 'Great']
+      .map((s, i) => btn(`${['😞', '🙁', '😐', '🙂', '😊'][i]}<br>${s}`, `setMood(${i})`, day.mood === i ? 'primary mini' : 'mini plain'))
+      .join('')}</div>
+    ${area('gratitude', 'Today I’m grateful for', day.grateful).replace('<textarea', '<textarea oninput="setDayField(\'gratitude\',value)"')}</article>`;
+}
+
+function setMood(i) {
+  day.mood = i;
+  commit();
+}
+
+function balance() {
+  const arr = [
+    ['Tasks', pct(complete(tasks(date)), tasks(date).length)],
+    ['Habits', pct(num(date), hab(date).length)],
+    ['Self care', pct(day.care.length, items('Self care').length)],
+  ];
+  const n = Math.round(arr.reduce((a, b) => a + b[1], 0) / 3);
+  return `<article>${title('Life balance')}<div class="flex"><svg width="135" viewBox="0 0 140 140">${arr
+    .map(
+      ([, p], i) =>
+        `<circle cx="70" cy="70" r="${62 - i * 11}" stroke-width="8" fill="none" stroke="${colors[i]}" opacity=".15"/><circle cx="70" cy="70" r="${62 - i * 11}" stroke-width="8" fill="none" stroke="${colors[i]}" pathLength="100" stroke-dasharray="${p} 100" transform="rotate(-90 70 70)"/>`
+    )
+    .join('')}<text x="70" y="77" text-anchor="middle" fill="currentColor" font-size="20">${n}%</text></svg><div class="grow">${arr
+    .map(([l, p], i) => `<p><span style="color:${colors[i]}">●</span> ${l} · ${p}%</p>`)
+    .join('')}</div></div></article>`;
+}
+
+function shelf() {
+  const a = items('Library');
+  return `<article class="shelf wide">${title('Library', btn('＋ Book', "edit('Library')"))}
+    <small>${a.filter((x) => x.value === x.target).length} finished · ${a.length} books</small>
+    ${[false, true]
+      .map(
+        (finished, j) => `<div class="books">${a
+          .filter((x) => (x.value >= x.target) === finished)
+          .map(
+            (x, i) =>
+              `<button type="button" class="book ${j ? 'spine' : ''}" title="${esc(x.name)}" style="background:hsl(${(i * 57 + 197) % 360} 37% 34%)" onclick="book('${safeId(x.id)}')">${esc(x.name)}${j ? '' : `<br><br>${pct(x.value, x.target)}%`}</button>`
+          )
+          .join('')}<span style="font-size:42px">${j ? '🐈‍⬛' : '🪴'}</span><small>${j ? 'Finished' : 'Reading'}</small></div>`
+      )
+      .join('')}</article>`;
+}
+
+function book(rawId) {
+  const id = safeId(rawId);
+  const x = id ? byId(id) : null;
+  if (!x) return;
+  bookId = id;
+  popup(
+    esc(x.name),
+    `<div class="two">
+      <div class="paper">${esc(x.tag)}${area('notes', 'Reading notes', x.note, 8).replace('<textarea', '<textarea oninput="updateBookNote(value)"')}</div>
+      <div>
+        <h2 id="bp"></h2>
+        <input id="br" aria-label="Pages read" style="width:100%" type="range" min="0" max="${x.target}" value="${x.value}" oninput="readPage(+value)">
+        <div class="flex">${[5, 10, 25].map((n) => btn(`+${n}`, `readPage(+$('br').value+${n})`)).join('')}</div>
+        <p id="finish"></p>
+        ${btn('Mark as finished', 'finishCurrentBook()', 'primary')} ${btn('Edit', `edit('Library','${id}')`)}
+      </div>
+    </div>`,
+    true
+  );
+  readPage(x.value);
+}
+
+function updateBookNote(value) {
+  const x = byId(bookId);
+  if (!x) return;
+  x.note = value;
+  save();
+}
+
+function finishCurrentBook() {
+  const br = $('br');
+  if (br) readPage(+br.max);
+  closePop();
+}
+
+function readPage(n) {
+  const x = byId(bookId);
+  if (!x) return;
+  x.value = Math.max(0, Math.min(n, x.target));
+  $('br').value = x.value;
+  $('bp').textContent = `${x.value} of ${x.target} pages`;
+  $('finish').textContent =
+    x.value === x.target ? 'Finished!' : `At ${x.rate} pages a day, finish by ${add(today(), Math.ceil((x.target - x.value) / x.rate) - 1)}`;
+  save();
+  const s = document.querySelector('.shelf');
+  if (s) s.outerHTML = shelf();
+}
+
+function orchard() {
+  const n = total();
+  return `<article>${title('Orchard', `Level ${1 + Math.floor(n / 240)}`)}
+    <div class="center float" style="font-size:${56 + Math.min(n / 6, 40)}px">${n < 60 ? '🌱' : n < 180 ? '🌳' : '🌸'}</div>
+    ${bar((n % 240) / 2.4)}<small>${n} XP · ${240 - (n % 240)} XP to the next level</small>
+    <label>Energy <input aria-label="Energy" type="range" value="${Number(day.energy ?? 50)}" oninput="setDayField('energy',+value)"></label>
+    ${field('affirm', 'My affirmation', day.affirm || 'Small steps count, even on quiet days.').replace('<input', '<input oninput="setDayField(\'affirm\',value)"')}</article>`;
+}
+
+function breathe() {
+  return `<article class="center"><h2>Breathe</h2><div id="orb" class="orb">One minute</div>${btn('Start', 'startBreath()', '', 'Start or stop').replace('<button', '<button id="breather"')}</article>`;
+}
+
+function startBreath() {
+  breathEnd = breathEnd ? 0 : Date.now() + 60000;
+  tick();
+}
+
+function tick() {
+  const s = Math.ceil((breathEnd - Date.now()) / 1000);
+  if (breathEnd && s <= 0) {
+    breathEnd = 0;
+    if (day) {
+      day.breaths = (day.breaths || 0) + 1;
+      save();
+    }
+    toast('One minute complete · +5 XP');
+    render();
+    return;
+  }
+  const orb = $('orb');
+  if (orb) {
+    orb.classList.toggle('breathing', Boolean(breathEnd));
+    orb.textContent = breathEnd ? `${(60 - s) % 10 < 4 ? 'Inhale ' : 'Exhale '}${s}` : 'One minute';
+    const b = $('breather');
+    if (b) b.textContent = breathEnd ? 'Stop' : 'Start';
+  }
+}
+setInterval(tick, 500);
+
+function calendar(k) {
+  const start = `${k.slice(0, 8)}01`;
+  const d = dt(start);
+  const n = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  return `<article>${title(fmt(k, { month: 'long', year: 'numeric' }), btn('＋ Event', "edit('Events')"))}
+    <div class="calendar">${week(start).map((a) => `<b>${esc(fmt(a, { weekday: 'short' }))}</b>`).join('')}${'<span></span>'.repeat((d.getDay() + 6) % 7)}${seq(n)
+    .map((i) => {
+      const a = add(start, i);
+      const r = schedule(a);
+      return btn(
+        `${i + 1}${a === today() ? ' •' : ''}${r.slice(0, 2).map((x) => `<small>${esc(x.name)}</small>`).join('')}${r.length > 2 ? `<small>+${r.length - 2}</small>` : ''}`,
+        `go('Daily plan','${a}')`,
+        a === date ? 'active' : '',
+        r.map((x) => x.name).join(', ')
+      );
+    })
+    .join('')}</div></article>`;
+}
+
+function schedule(k) {
+  return db.items
+    .filter((x) => ['Tasks', 'Events', 'Important dates', 'Meals', 'Workouts'].includes(x.kind) && x.date === k)
+    .sort((a, b) => a.time.localeCompare(b.time));
+}
+
+function timeline() {
+  return `<article class="wide">${title('Day timeline', btn('＋ Event', "edit('Events')"))}
+    <div class="track">${schedule(date)
+      .filter((x) => x.time)
+      .map(
+        (x, i) =>
+          `<button type="button" onclick="edit('${sanitizeItemKind(x.kind)}','${safeId(x.id)}')" style="left:${Math.min(70, parseInt(x.time, 10) * 4.16)}%;top:${(i % 4) * 28 + 5}px">${esc(`${x.time} ${x.name}`)}</button>`
+      )
+      .join('')}${date === today() ? `<div style="position:absolute;left:${(new Date().getHours() / 24) * 100}%;height:100%;width:1px;background:white"></div>` : ''}
+      <div class="row" style="position:absolute;bottom:0;color:white;background:#16284588;width:100%;padding:2px 9px;font-size:12px">0h <span>6am</span><span>Noon</span><span>6pm</span>24h</div></div></article>`;
+}
+
+function carry() {
+  const a = items('Tasks').filter((x) => x.date < date && !x.checked);
+  return `<article>${title('From before')}${a.map((x) => entry(x, true)).join('') || '<small>All caught up</small>'}</article>`;
+}
+
+function tracker() {
+  const w = week(date);
+  return `<article>${title('Weekly habits', btn('＋ Add habit', 'habitEdit()'))}<div class="scroll"><table><tr><th>Habit</th>${w
+    .map((k) => `<th>${esc(fmt(k, { weekday: 'short' }))}</th>`)
+    .join('')}</tr>${db.habits
+    .filter((h) => w.some((k) => hab(k).includes(h)))
+    .map(
+      (h) =>
+        `<tr><td>${btn(esc(h.name), `habitEdit('${safeId(h.id)}')`, 'plain')}</td>${w
+          .map(
+            (k) =>
+              `<td>${hab(k).includes(h) ? btn(done(h, read(k)) ? '✓' : '○', `flip('${safeId(h.id)}','${k}')`, done(h, read(k)) ? 'primary mini' : 'mini') : '–'}</td>`
+          )
+          .join('')}</tr>`
+    )
+    .join('')}</table></div></article>`;
+}
+
+function review() {
+  const w = week(date);
+  const k = w[0];
+  const r = db.reviews[k] || {};
+  const a = w.flatMap(tasks);
+  return `<article>${title('Weekly review')}${esc(k)} – ${esc(w[6])} · ${complete(a)} of ${a.length} tasks done ${chart((j) => [pct(num(j), hab(j).length), num(j)])}${[
+    'Wins',
+    'Lessons',
+    'Next week',
+  ]
+    .map((n) => area(n, n, r[n]).replace('<textarea', `<textarea oninput="updateReview('${k}',name,value)"`))
+    .join('')}</article>`;
+}
+
+function updateReview(k, fieldName, value) {
+  if (!safeDate(k) || !['Wins', 'Lessons', 'Next week'].includes(fieldName)) return;
+  (db.reviews[k] ??= {})[fieldName] = value;
+  save();
+}
+
+function wheel() {
+  const a = items('Goals');
+  const p = (i, r) => [200 + r * Math.cos((i * Math.PI) / 3), 200 + r * Math.sin((i * Math.PI) / 3)];
+  const labels = ['Habits', 'Goals', 'To-do', 'Journal', 'Vision', 'Today'];
+  const subs = [
+    `${num(date)} of ${hab(date).length}`,
+    `${Math.round(a.reduce((s, x) => s + pct(x.value, x.target), 0) / (a.length || 1))}%`,
+    `${items('Tasks').filter((x) => !x.checked).length} open`,
+    day.note ? 'Written' : 'Open',
+    `${items('Dreams').length} dreams`,
+    `${tasks(date).length - complete(tasks(date))} left`,
+  ];
+  return `<div class="center"><h1>Your ${esc(date.slice(0, 4))}</h1><svg class="wheel" viewBox="0 0 400 400">${labels
+    .map((l, i) => {
+      const [x, y] = p(i + 0.5, 129);
+      const v = ['Habits', 'Goals', 'Daily plan', 'Journal', 'Dreams', 'Today'][i];
+      return `<g role="button" tabindex="0" onclick="go('${v}')" onkeydown="if(event.key==='Enter')this.onclick()"><path fill="${i % 2 ? '#f6cddc' : '#d6c3ef'}" d="M${p(i, 187)}A187 187 0 0 1 ${p(i + 1, 187)}L${p(i + 1, 75)}A75 75 0 0 0 ${p(i, 75)}Z"/><text x="${x}" y="${y}" font-family="Georgia" font-size="19" text-anchor="middle" fill="#412d49">${l}<tspan x="${x}" dy="17" font-size="12">${esc(subs[i])}</tspan></text></g>`;
+    })
+    .join('')}<circle cx="200" cy="200" r="69" fill="#35213e"/><text x="200" y="210" fill="#fff" font-family="Georgia" text-anchor="middle" font-size="32">Glow</text></svg>${btn('Open Today', "go('Today',today())", 'primary')} ${btn('Replay intro', 'render()')}<label><input type="checkbox" onchange="setLaunch(checked)" ${db.launch ? 'checked' : ''}> Play on launch</label></div>`;
+}
+
+function backup() {
+  downloadJson(db, `Glow-${today()}.json`);
+  toast('Backup downloaded');
+}
+
+async function restore(file) {
+  if (!file) return;
+  try {
+    let d = JSON.parse(await file.text());
+    if (d.labels && Array.isArray(d.labels) && d.days) {
+      const old = d;
+      d = createDefaultPlannerState();
+      d.name = String(old.name || '').slice(0, 64);
+      d.dark = !old.light;
+      d.habits = old.labels.map((name, i) => ({ name: String(name || 'Habit').slice(0, 80), id: `old${i}`, type: '' }));
+      for (const [k, x] of Object.entries(old.days)) {
+        if (!safeDate(k) || !x) continue;
+        d.days[k] = {
+          ...emptyDay(),
+          ...x,
+          done: Object.fromEntries((x.done || []).map((v, i) => [`old${i}`, Boolean(v)])),
+        };
+      }
+    }
+    if (!validatePlannerData(d)) throw new Error('Invalid backup structure');
+    const ok = await askConfirm('Restore backup', 'Replace all current planner data with this backup file?', 'Restore');
+    if (!ok) return;
+    db = d;
+    failed = false;
+    warn('');
+    save();
+    go('Today', today());
+    toast('Backup restored');
+  } catch {
+    showNotice('Restore failed', 'Could not restore this file. Choose a valid Glow JSON backup.');
+  }
+}
+
+function settings() {
+  return `<div class="two">
+    <article>${title('My planner', btn('Guided setup', 'setup()'))}
+      <form id="custom" onsubmit="event.preventDefault();customize(this)">
+        ${field('name', 'Name', db.name, 'text', 'maxlength="24"')}
+        ${field('water', 'Water goal · glasses', db.water, 'number', 'min="1" max="32" required')}
+        ${field('sleep', 'Sleep goal · hours', db.sleep, 'number', 'min="1" max="12" step=".25" required')}
+        <label>Landscape<select name="scene">${opts(scenes, db.scene)}</select></label>
+        <label>Time of day<select name="light">${opts(['Automatic', 'Day', 'Sunset', 'Night'], db.light)}</select></label>
+        <label>Meadow companion<select name="pet">${opts(['Bunny', 'Frog', 'Cat'], db.pet)}</select></label>
+        <label><input type="checkbox" name="motion" ${db.motion ? 'checked' : ''}> Animate scenes</label>
+        <label><input type="checkbox" name="launch" ${db.launch ? 'checked' : ''}> Open with the year wheel</label>
+        <button class="primary">Save &amp; view</button>
+      </form>
+    </article>
+    <article>${title('Choose a theme', btn(db.dark ? 'Light mode' : 'Dark mode', 'toggleDark()'))}
+      <div class="two">${themes
+        .map((s, i) =>
+          btn(`<div style="background:${acc[i]};border-radius:7px;height:34px;margin-bottom:7px"></div>${db.theme === i ? '✓ ' : ''}${esc(s)}`, `setTheme(${i})`)
+        )
+        .join('')}</div>
+      <div class="flex" style="margin-top:12px">
+        ${link('Edit habits', 'Habits')}
+        ${link('Account & sync', 'Account')}
+        ${link('Backup & restore', 'Backup')}
+      </div>
+    </article>
+  </div>`;
+}
+
+function setTheme(i) {
+  db.theme = i;
+  db.dark = [0, 5, 9, 11].includes(i);
+  commit();
+}
+
+function customize(f) {
+  const a = Object.fromEntries(new FormData(f));
+  Object.assign(db, {
+    name: String(a.name || '').trim().slice(0, 24),
+    water: Math.min(32, Math.max(1, Math.round(Number(a.water) || 8))),
+    sleep: Math.min(12, Math.max(1, Number(a.sleep) || 8)),
+    scene: Number(a.scene) || 0,
+    light: Number(a.light) || 0,
+    pet: Number(a.pet) || 0,
+    motion: Boolean(a.motion),
+    launch: Boolean(a.launch),
+  });
+  save();
+  go('Today');
+}
+
+function greeting() {
+  const h = new Date().getHours();
+  return `Good ${h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening'}${db.name ? `, ${esc(db.name)}` : ''}`;
+}
+
+function hero() {
+  return `<section><canvas id="art"></canvas><div id="sky"><div class="row"><h1>${greeting()}</h1><div class="flex"><select aria-label="Landscape" onchange="setScene(value)">${opts(scenes, db.scene)}</select>${btn(['◐', '☀', '◒', '☾'][db.light], 'cycleLight()', 'mini', 'Automatic / day / sunset / night')}</div></div><p>${esc(fmt(date))} · ${num(date)} of ${hab(date).length} ${['lights on', 'stars shining', 'flowers open', 'pearls found', 'lotuses open'][db.scene]}</p><div class="mobilehide">${taskSummary()}</div></div><div hidden id="hint"></div></section>`;
+}
+
+function cycleLight() {
+  db.light = (db.light + 1) % 4;
+  commit();
+}
+
+function pages() {
+  const grid = (s) => `<div class="grid">${s}</div>`;
+  const eventCard = () => card('Events', [...onDate('Events'), ...onDate('Important dates')], 'Events & reminders');
+  const taskCard = () => card('Tasks', tasks(date), 'My tasks');
+  const summary = () => `<article>${title('Habits this week')}${chart((k) => [pct(num(k), hab(k).length), num(k)])}${link('Weekly review', 'Weekly review')}</article>`;
+
+  switch (view) {
+    case 'Today':
+      return (
+        hero() +
+        weekstrip() +
+        grid(
+          habits() +
+            water() +
+            taskCard() +
+            card('Goals', items('Goals'), 'My goals') +
+            mood() +
+            carry() +
+            eventCard() +
+            summary() +
+            timeline() +
+            balance() +
+            shelf() +
+            sleep() +
+            orchard() +
+            breathe() +
+            card('Self care', items('Self care')) +
+            journal() +
+            card('Meals', onDate('Meals'))
+        )
+      );
+    case 'Index':
+      return intro() + wheel();
+    case 'Dreams':
+      return title('Vision board', btn('＋ Dream', "edit('Dreams')")) + gallery();
+    case 'Year':
+      return (
+        title(esc(date.slice(0, 4))) +
+        grid(
+          seq(12)
+            .map((i) => {
+              const k = `${date.slice(0, 4)}-${pad(i + 1)}-01`;
+              const a = db.items.filter((x) => x.date.startsWith(k.slice(0, 7)) && ['Tasks', 'Events', 'Important dates'].includes(x.kind));
+              return `<article>${title(esc(fmt(k, { month: 'long' })), btn('↗', `go('Month','${k}')`))}${a.length} planned · ${complete(a)} done ${bar(pct(complete(a), a.length))}${a.slice(0, 3).map((x) => esc(x.name)).join(' · ')}</article>`;
+            })
+            .join('')
+        )
+      );
+    case 'Month':
+      return calendar(date);
+    case 'Week':
+      return (
+        weekstrip() +
+        grid(week(date).map((k) => card('Tasks', schedule(k), btn(esc(fmt(k, { weekday: 'short', day: 'numeric' })), `go('Daily plan','${k}')`, 'plain'), k)).join(''))
+      );
+    case 'Daily plan':
+      return weekstrip() + grid(timeline() + taskCard() + carry() + eventCard() + card('Meals', onDate('Meals')) + card('Workouts', onDate('Workouts')) + fullTasks());
+    case 'Habits':
+      return weekstrip() + tracker() + grid(habits() + summary());
+    case 'Weekly review':
+      return weekstrip() + review() + tracker();
+    case 'Journal':
+      return weekstrip() + grid(journal() + mood());
+    case 'Library':
+      return grid(shelf() + sleep());
+    case 'Orchard':
+      return grid(orchard() + balance() + summary());
+    case 'Breathe':
+      return breathe();
+    case 'Customize':
+      return settings();
+    case 'Account':
+      return accountPage();
+    case 'Backup':
+      return `<article>${title('Offline data & backup')}
+        <p>Your entries are saved locally in IndexedDB (and <code>GlowPlanner.v2</code> in offline mode). Download a JSON copy before clearing browser data.</p>
+        <div class="flex">${btn('Download backup', 'backup()', 'primary')}${currentUser ? btn('Export cloud account', 'doAccountExport()') : ''}</div>
+        <label>Restore a Glow JSON backup, including the earlier demo<input type="file" accept=".json" onchange="restore(files[0])"></label>
+      </article>`;
+    case 'Meals':
+    case 'Workouts':
+      return weekstrip() + card(view, onDate(view));
+    default: {
+      const sk = sanitizeItemKind(view);
+      return card(sk || 'Tasks', items(sk || 'Tasks').sort((a, b) => a.date.localeCompare(b.date)));
+    }
+  }
+}
+
+function setup(i = 0) {
+  if (!i) setupDraft = { ...db };
+  const d = setupDraft;
+  const steps = [
+    ['Your name', field('name', 'How should Glow greet you?', d.name, 'text', 'maxlength="24" autofocus')],
+    [
+      'Pick your view',
+      scenes
+        .map((s, j) => btn(`<div style="font-size:23px">${['❄', '✦', '✿', '◉', '❀'][j]}</div>${esc(s)}`, `setupDraftPick('scene',${j})`, d.scene === j ? 'primary' : ''))
+        .join('') +
+        '<p>Colour</p>' +
+        themes.map((s, j) => btn(`<span style="color:${acc[j]}">Aa</span> ${esc(s)}`, `setupDraftPick('theme',${j})`, d.theme === j ? 'active' : 'mini')).join(''),
+    ],
+    ['Planner appearance', `<label>Mode<select name="dark">${opts(['Light', 'Dark'], +d.dark)}</select></label>`],
+    ['Daylight', `<label>Time of day<select name="light">${opts(['Automatic', 'Day', 'Sunset', 'Night'], d.light)}</select></label>`],
+    ['Meadow companion', `<label>Choose a friend<select name="pet">${opts(['Bunny', 'Frog', 'Cat'], d.pet)}</select></label>`],
+    ['Water', field('water', 'Glasses per day', d.water, 'number', 'min="1" max="32" required')],
+    ['Sleep', field('sleep', 'Hours per night', d.sleep, 'number', 'min="1" max="12" step=".25" required')],
+    ['Movement', `<label><input name="motion" type="checkbox" ${d.motion ? 'checked' : ''}> Animate your landscape</label>`],
+    ['Welcome back', `<label><input name="launch" type="checkbox" ${d.launch ? 'checked' : ''}> Show the year wheel on launch</label>`],
+  ];
+  const [t, s] = steps[i];
+  popup(
+    t,
+    `<form id="guide"><small>${i + 1} of 9</small>${bar(((i + 1) * 100) / 9)}<div style="margin:18px 0">${s}</div><div class="row">${i ? btn('Back', `setup(${i - 1})`) : ''}${btn('Skip', 'closePop()', 'plain')}<button class="primary">${i === 8 ? 'Open planner' : 'Continue'}</button></div></form>`,
+    i === 1
+  );
+  $('guide').onsubmit = (e) => {
+    e.preventDefault();
+    const f = e.target;
+    for (const [n, v] of new FormData(f)) {
+      d[n] = n === 'name' ? String(v).slice(0, 24) : n === 'dark' ? Boolean(+v) : +v;
+    }
+    if (i === 7) d.motion = f.elements.motion.checked;
+    if (i === 8) {
+      d.launch = f.elements.launch.checked;
+      db = d;
+      save();
+      go(d.launch ? 'Index' : 'Today');
+    } else setup(i + 1);
+  };
+}
+
+function setupDraftPick(key, val) {
+  if (!setupDraft) return;
+  setupDraft[key] = val;
+  setup(1);
+}
+
+function reminders() {
+  if (PUBLIC_VIEWS.has(view)) return;
+  const now = new Date();
+  const stamp = +now;
+  if (now.getHours() !== seenHour) {
+    seenHour = now.getHours();
+    if ($('art')) {
+      const h1 = $('sky')?.querySelector('h1');
+      if (h1) h1.textContent = `Good ${seenHour < 12 ? 'morning' : seenHour < 18 ? 'afternoon' : 'evening'}${db.name ? `, ${db.name}` : ''}`;
+      startArt();
+    }
+  }
+  const due = db.items.filter((x) => {
+    const t = Date.parse(`${x.date}T${x.time}`);
+    return !x.checked && x.time && t > lastStamp && t <= stamp && t >= stamp - 3600000;
+  });
+  lastStamp = stamp;
+  if (due.length) {
+    $('remind').hidden = false;
+    $('remindText').textContent = due.map((x) => `${x.time} · ${x.name}`).join('   /   ');
+  }
+}
+setInterval(reminders, 10000);
+
+function searchAll(q = '') {
+  const s = q.trim().toLowerCase();
+  const a = db.items.filter((x) => `${x.name} ${x.note} ${x.tag}`.toLowerCase().includes(s));
+  const j = Object.keys(db.days).filter((k) => {
+    if (!safeDate(k)) return false;
+    const x = read(k);
+    return [x.memory, x.note, x.grateful].some((t) => t && t.toLowerCase().includes(s));
+  });
+  $('results').innerHTML =
+    a.map((x) => `<p>${btn(esc(x.name), `edit('${sanitizeItemKind(x.kind)}','${safeId(x.id)}')`)} <small>${esc(x.kind)} · ${esc(x.date)}</small></p>`).join('') +
+      j.map((k) => `<p>${btn(`Journal · ${esc(k)}`, `go('Journal','${k}')`)}</p>`).join('') || '<p>No entries found</p>';
+}
+
+function findAll() {
+  popup('Search planner', '<input type="search" placeholder="Search entries and journals" style="width:100%" autofocus oninput="searchAll(value)"><div id="results"></div>');
+  searchAll();
+}
+
+function gallery() {
+  return `<div class="three">${items('Dreams')
+    .map(
+      (x, i) =>
+        `<article style="background:linear-gradient(140deg,color-mix(in srgb,${colors[i % 8]} 32%,var(--card)),var(--card))"><div style="font-size:44px;text-align:center">${['☀', '✈', '♡', '✧', '☾', '⚘'][i % 6]}</div>${entry(x)}${btn('Make a goal', `goalFrom('${safeId(x.id)}')`, 'mini')}</article>`
+    )
+    .join('')}</div>`;
+}
+
+function goalFrom(rawId) {
+  const x = byId(safeId(rawId));
+  if (!x) return;
+  edit('Goals');
+  $('editor').elements.name.value = x.name;
+  $('editor').elements.note.value = x.note;
+}
+
+function stats() {
+  let n = 0;
+  let k = num(date) ? date : add(date, -1);
+  while (db.days[k] && num(k)) {
+    n++;
+    k = add(k, -1);
+  }
+  return `${n} d · ✧ ${xp(date)} XP`;
+}
+
+function taskSummary() {
+  const a = tasks(date);
+  return a.length ? `<div style="max-width:185px;font-size:12px">${complete(a)} / ${a.length} tasks ${bar(pct(complete(a), a.length))}</div>` : '';
+}
+
+function intro() {
+  return `<div class="introGlow">${items('Dreams')
+    .concat(items('Goals'), items('Tasks'))
+    .slice(0, 7)
+    .map((x, i) => `<span style="left:${8 + i * 12}%;top:${10 + ((i * 37) % 74)}%">${esc(x.name)}</span>`)
+    .join('')}</div>`;
+}
+
+function fullTasks() {
+  return card('Tasks', items('Tasks').filter((x) => !x.checked).sort((a, b) => a.date.localeCompare(b.date)), 'Open tasks');
+}
+
+// ============================================================================
+// Animated Canvas Scenes (exact Glow Planner artwork preserved)
+// ============================================================================
+function startArt() {
+  cancelAnimationFrame(frame);
+  const el = $('art');
+  if (!el) return;
+  const hint = $('hint');
+  const w = el.clientWidth;
+  const H = el.clientHeight;
+  if (!w || !H) return;
+  const scale = H / 310;
+  const W = w / scale;
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const m = db.scene;
+  const hour = new Date().getHours();
+  const light = db.light || (hour < 6 || hour >= 19 ? 3 : hour >= 16 ? 2 : 1);
+  const night = light === 3;
+  const sunset = light === 2;
+  const hs = hab(date);
+  const curDay = day || emptyDay();
+  let dots = [];
+  const start = performance.now();
+  let last = -100;
+  const selected = previous;
+  previous = null;
+
+  const bg = document.createElement('canvas');
+  let c = bg.getContext('2d');
+  const pi = Math.PI;
+  const T = pi * 2;
+  const { sin, cos } = Math;
+  let seed = 302;
+  const r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+  for (const canvas of [bg, el]) {
+    canvas.width = w * dpr;
+    canvas.height = H * dpr;
+    canvas.getContext('2d').scale(scale * dpr, scale * dpr);
+  }
+
+  function circle(x, y, a, col, b = a, rot = 0) {
+    c.fillStyle = col;
+    c.beginPath();
+    c.ellipse(x, y, Math.max(0.01, a), Math.max(0.01, b), rot, 0, T);
+    c.fill();
+  }
+  function shine(x, y, a, col = '#fff1ad') {
+    const g = c.createRadialGradient(x, y, 0, x, y, a);
+    g.addColorStop(0, col);
+    g.addColorStop(0.24, `${col}77`);
+    g.addColorStop(1, `${col}00`);
+    circle(x, y, a, g);
+  }
+  function rect(x, y, a, b, col) {
+    c.fillStyle = col;
+    c.fillRect(x, y, a, b);
+  }
+  function path(col, ...p) {
+    c.fillStyle = col;
+    c.beginPath();
+    for (let i = 0; i < p.length; i += 2) c.lineTo(p[i], p[i + 1]);
+    c.fill();
+  }
+  function line(x, y, a, b, col, t = 1) {
+    c.strokeStyle = col;
+    c.lineWidth = t;
+    c.beginPath();
+    c.moveTo(x, y);
+    c.lineTo(a, b);
+    c.stroke();
+  }
+  function star(x, y, a, col) {
+    path(col, x, y - a, x + a * 0.23, y - a * 0.22, x + a * 0.85, y, x + a * 0.22, y + a * 0.2, x, y + a, x - a * 0.22, y + a * 0.22, x - a * 0.85, y, x - a * 0.2, y - a * 0.22);
+  }
+  function at(x, y, size, f, rot = 0) {
+    c.save();
+    c.translate(x, y);
+    c.rotate(rot);
+    c.scale(size, size);
+    f();
+    c.restore();
+  }
+  function grad(...a) {
+    const g = c.createLinearGradient(0, 0, 0, 310);
+    a.forEach((v, i) => g.addColorStop(i / (a.length - 1), v));
+    rect(0, 0, W, 310, g);
+  }
+  function pine(x, y, z, snow = false) {
+    at(x, y, z, () => {
+      rect(-2, -20, 4, 20, '#483d47');
+      for (let j = 0; j < 7; j++) {
+        const a = 5 + j * 2.5;
+        const b = -74 + j * 8;
+        path('#15354a', 0, b, -a, b + 22, -a * 0.6, b + 21, -a * 0.8, b + 24, 0, b + 20, a * 0.7, b + 24, a * 0.6, b + 21, a, b + 22);
+        if (snow) path(night ? '#7699b5' : '#e2f4ff', 0, b, -a * 0.76, b + 16, 0, b + 11, a * 0.74, b + 16);
+      }
+    });
+  }
+  function house(x, y, z, i) {
+    at(x, y, z, () => {
+      circle(1, 1, 49, '#1c385339', 6);
+      rect(-29, -32, 62, 32, '#37415a');
+      path(['#874345', '#394d66', '#aa7152'][i % 3], -29, 0, -29, -32, -9, -58, 10, -32, 10, 0);
+      rect(16, -57, 6, 20, '#645052');
+      path('#a6c6dd', -10, -62, 20, -62, 43, -29, 9, -29);
+      path('#eefaff', -35, -30, -10, -64, 22, -64, 43, -29, 40, -30, 20, -58, -9, -57, -28, -30);
+      rect(-14, -19, 10, 19, '#292e42');
+      for (const [a, b] of [
+        [-9, -33],
+        [-22, -15],
+        [2, -15],
+        [22, -15],
+      ]) {
+        shine(a, b, 18, '#ffb956');
+        rect(a - 4, b - 5, 8, 10, '#ffe7a0');
+        line(a, b - 5, a, b + 5, '#715240');
+        line(a - 4, b, a + 4, b, '#715240');
+      }
+    });
+  }
+  function flower(x, y, z, col, lotus = false) {
+    at(x, y, z, () => {
+      for (let j = 0; j < 8; j++) {
+        const a = (j * pi) / 4;
+        circle(sin(a) * 8, cos(a) * 8, lotus ? 4 : 5, col, lotus ? 10 : 6, -a);
+      }
+      circle(0, 0, 5, '#ffd469');
+      circle(-1, -2, 2, '#ffefa9');
+    });
+  }
+  function pet(x, y, t) {
+    at(x, y, W < 540 ? 0.7 : 1, () => {
+      const f = db.pet;
+      const col = ['#faf1eb', '#81ca85', '#efb073'][f];
+      circle(0, 3, 53, '#38553a66', 9);
+      circle(0, -20, 23, col, 26);
+      for (const a of [-1, 1]) {
+        if (!f) {
+          circle(a * 12, -74, 8, col, 25, a * 0.2);
+          circle(a * 12, -74, 4, '#ffbcc9', 18, a * 0.2);
+        } else if (f === 1) circle(a * 17, -64, 12, col);
+        else path(col, a * 26, -51, a * 27, -80, a * 4, -59);
+      }
+      circle(0, -47, 32, col, 26);
+      for (const a of [-1, 1]) {
+        circle(a * 13, -49, 3, '#382d42', t % 4 < 0.15 ? 0.4 : 4);
+        circle(a * 20, -43, 5, '#f79c99', 3);
+        circle(a * 19, -4, 10, col, 6);
+      }
+      circle(0, -44, 2, '#683e48');
+      line(-4, -39, 0, -37, '#663649', 1.5);
+      line(0, -37, 4, -39, '#663649', 1.5);
+      path('#fff4d2', -25, -25, 0, -19, 25, -25, 20, -5, 0, 0, -20, -5);
+      line(0, -19, 0, 0, '#b89172');
+    });
+  }
+
+  if (m < 3) {
+    grad(
+      ...(night
+        ? ['#081535', m === 1 ? '#34366c' : '#195073', '#a2adcc']
+        : sunset
+          ? ['#613e7e', '#eb8a95', '#ffdb88']
+          : ['#3c82c5', '#a4dafa', '#fef0ce'])
+    );
+    const sx = W * 0.71;
+    shine(sx, 99, night ? 72 : 122, '#fff2b2');
+    circle(sx, 99, night ? 11 : 19, '#fff7db');
+    if (night) {
+      for (let i = 0; i < W * 0.6; i++) circle(r() * W, r() * 205, r() * 1.05, '#ffffffae');
+      if (m === 1) for (let i = 0; i < 1300; i++) {
+        const x = r() * W;
+        circle(x, 171 - (x / W) * 104 + (r() + r() - 1) * 56, r(), '#dfd4ff60');
+      }
+    } else {
+      for (let i = 0; i < 10; i++) {
+        const x = r() * W;
+        const y = 60 + r() * 95;
+        for (let j = 0; j < 6; j++) circle(x + j * 12, y, 12 + r() * 10, '#fff5ec35', r() * 10 + 4);
+      }
+    }
+    for (let j = 0; j < 3; j++) {
+      const p = [0, 310];
+      for (let x = 0; x < W + 22; x += 20) {
+        const y = 171 + j * 22 + sin(x * 0.019 + j) * 16 + cos(x * 0.008 + j) * 13 - r() * 10;
+        p.push(x, y);
+      }
+      path(
+        (night
+          ? ['#435581', '#2b4168', '#152d4a']
+          : sunset
+            ? ['#bf7785', '#936984', '#504a69']
+            : ['#8fb4d0', '#628db2', '#2a6188'])[j],
+        ...p,
+        W,
+        310
+      );
+    }
+    for (let x = 0; x < W; x += 6) pine(x, 235, r() * 0.52 + 0.18, m === 0);
+    if (m === 0) {
+      rect(0, 223, W, 100, night ? '#7295b8' : '#c4e1f7');
+      for (let x = 0; x < W; x += 20) circle(x, 232 + sin(x / 67) * 6, 65, night ? '#81a4c6' : '#cee5f6', 12);
+      for (let x = 36, i = 0; x < W; x += 80 + r() * 37, i++) house(x, 231 + r() * 13, 0.64 + r() * 0.39, i);
+      for (let j = 0; j < 2; j++) circle(W * j, 335, W * 0.79, night ? ['#8aaccd', '#98b8d2'][j] : ['#dceffc', '#e8f6ff'][j], 83);
+      for (const x of [10, 40, W - 9, W - 38]) pine(x, 290, 1 + r(), true);
+      for (let x = 86; x < W - 30; x += 170) {
+        rect(x, 227, 2, 37, '#20304a');
+        shine(x, 230, 27);
+        rect(x - 3, 225, 7, 10, '#fff6ca');
+        path('#354357', x - 6, 225, x, 219, x + 6, 225);
+        circle(x, 265, 22, '#fff1be55', 4);
+      }
+      const x = W * 0.773;
+      pine(x, 282, 1.72, true);
+      for (let j = 0; j < 7; j++) {
+        const a = 7 + j * 4;
+        for (let i = -a; i <= a; i += 6) {
+          const y = 169 + j * 14 + 4 * cos((i / a) * 2);
+          shine(x + i, y, 7);
+          circle(x + i, y, 1.6, '#fff9be');
+        }
+      }
+      for (let j = 0; j < 9; j++) {
+        const a = x - 43 + j * 10;
+        const b = 282 + r() * 6;
+        rect(a, b - 10, 11, 10, ['#c4596c', '#4f91ab', '#e5a54f'][j % 3]);
+        rect(a + 4, b - 10, 2, 10, '#ffeeae');
+      }
+      for (let i = 0; i < 220; i++) circle(W * r(), 233 + r() * 77, r() * 1.6, '#ffffff77');
+    } else if (m === 1) {
+      rect(0, 223, W, 90, night ? '#142548' : '#4183b2');
+      for (let i = 0; i < 460; i++) {
+        const x = r() * W;
+        rect(x, 225 + r() * 85, 3 + r() * 35, 1, Math.abs(x - W * 0.7) < r() * 61 ? '#fff9ce88' : '#aaaaff38');
+      }
+      circle(0, 306, W * 0.36, '#0c1836', 54);
+      for (let x = 0; x < W * 0.13; x += 12) pine(x, 265, r() + 0.5);
+      const a = W * 0.22;
+      shine(a, 254, 56, '#ffaf59');
+      path('#f5ad63', a - 25, 265, a, 231, a + 26, 265);
+      path('#813e41', a - 8, 265, a, 238, a + 8, 265);
+    } else {
+      for (let i = 0; i < 4; i++) circle(W * (i % 2), 330, W * 0.89, ['#89aa73', '#76a378', '#4c8964', '#34705b'][i], 135 - i * 15);
+      house(W * 0.55, 224, 0.55, 2);
+      for (let i = 0; i < 350; i++) {
+        const x = r() * W;
+        const y = 241 + r() * 74;
+        line(x, y, x + 2, y - 6, '#a8cc7955');
+        if (i % 3 === 0) circle(x, y, 1.4, '#ffdfb2');
+      }
+    }
+  } else {
+    grad(...(m === 3 ? ['#071733', '#125376', '#143553'] : night ? ['#101934', '#144a58', '#0b303d'] : ['#154459', '#387f87', '#14445c']));
+    for (let i = 0; i < 19; i++) {
+      const x = r() * W;
+      path('#abfaff07', x, 0, x + r() * 92, 0, x - 110, 310, x - 270, 310);
+    }
+    for (let i = 0; i < W / 9; i++) {
+      const x = r() * W;
+      const y = r() * 310;
+      if (m === 4 && (y > 210 || y < 45)) {
+        const a = r() * 19 + 7;
+        circle(x, y, a, '#123b41', a * 0.8);
+        circle(x, y - 3, a, '#367568', a * 0.8);
+        path('#164650', x, y, x + a, y - 5, x + a, y + 6);
+      } else if (m === 3) {
+        circle(x, 290 + r() * 30, r() * 45 + 8, '#152744', 22);
+        for (let j = 0; j < 4; j++) {
+          const b = x + j * 5;
+          const a = 277 - r() * 48;
+          line(x, 293, b, a, '#a6507555', 4);
+          circle(b, a, 3, '#f4a0ae88');
+        }
+      }
+    }
+  }
+
+  if (m === 0) {
+    for (const X of [W * 0.21, W * 0.49]) {
+      at(X, 275, 0.78, () => {
+        circle(0, -13, 13, '#885a42', 6);
+        circle(11, -21, 4, '#865239', 10, -0.5);
+        circle(16, -28, 6, '#94634b', 4);
+        for (const j of [-9, -5, 6, 10]) line(j, -11, j - 2, 0, '#674535', 2);
+        line(14, -29, 10, -39, '#69402a', 2);
+        line(12, -33, 7, -35, '#69402a');
+        circle(18, -29, 1, '#231d25');
+      });
+    }
+  }
+
+  c = el.getContext('2d');
+  const snow = seq(135).map(() => [r() * W, r() * 310, r() * 1.8 + 0.3]);
+  const moving = db.motion && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function animate(now) {
+    if (moving) frame = requestAnimationFrame(animate);
+    if (now - last < 33) return;
+    last = now;
+    const t = moving ? now / 1000 + 1 : 3;
+    c.drawImage(bg, 0, 0, W, 310);
+
+    if (m === 0) {
+      for (const [x, y, z] of snow) circle((x + W + sin(y + t * 0.7) * 8) % W, (y + t * z * 10) % 310, z, '#ffffffac');
+      const a = W * 0.773;
+      shine(a, 151, 18 + num(date) * 3 + sin(t * 3) * 4);
+      star(a, 151, num(date) === hs.length ? 17 + sin(t * 4) * 3 : 9, '#fff9bc');
+    }
+    if (m === 1) {
+      const x = (t % 9) * W * 0.65;
+      line(x - 72, 28 + x * 0.14 - 21, x, 28 + x * 0.14, '#ffffff88', 1.5);
+      star(x, 28 + x * 0.14, 4, 'white');
+    }
+    if (m === 2) {
+      pet(W * 0.88, 266, t);
+      const x = W * 0.58 + sin(t * 0.4) * 18;
+      const y = 152 - pct(complete(tasks(date)), tasks(date).length) * 0.82 + sin(t) * 5;
+      circle(x, y, 16, '#f5996a', 19);
+      circle(x, y, 8, '#ffe3a7', 19);
+      line(x - 10, y + 15, x - 4, y + 27, 'white');
+      line(x + 10, y + 15, x + 4, y + 27, 'white');
+      rect(x - 5, y + 26, 10, 7, '#906042');
+    }
+    if (m >= 3) {
+      if (night) rect(0, 0, W, 310, '#03042d36');
+      if (sunset) rect(0, 0, W, 310, '#ec88622b');
+      for (let i = 0; i < 9; i++) {
+        const a = i % 2 ? 1 : -1;
+        let x = ((i * 153 + t * 26) % (W + 100)) - 50;
+        const y = 115 + i * 21 + sin(t + i) * 25;
+        if (a < 0) x = W - x;
+        at(
+          x,
+          y,
+          0.6 + i * 0.049,
+          () => {
+            c.scale(a, 1);
+            const col = i % 2 ? '#ffd693' : '#f3f2da';
+            path(col, -12, 0, -27, -8 + sin(t * 6) * 4, -23, 0, -28, 8 + sin(t * 6) * 4);
+            circle(0, 0, 18, col, 7);
+            circle(5, 0, 6, '#ea7745');
+            circle(12, -2, 1.5, '#263247');
+            circle(-8, -1, 3, '#e18c50');
+          },
+          cos(t + i) * 0.25 * a
+        );
+      }
+      for (let i = 0; i < 30; i++) {
+        c.strokeStyle = '#aeffff4a';
+        c.lineWidth = 1;
+        c.beginPath();
+        c.arc((i * 93 + sin(i + t) * 5) % W, 310 - ((i * 27 + t * 13) % 310), (i % 5) + 1, 0, T);
+        c.stroke();
+      }
+    }
+
+    if (PUBLIC_VIEWS.has(view)) return;
+
+    dots = [];
+    const rows = Math.ceil(hs.length / Math.max(5, Math.floor(W / 42)));
+    const cols = Math.ceil(hs.length / rows);
+    hs.forEach((h, i) => {
+      const row = Math.floor(i / cols);
+      const u = ((i % cols) + 0.5) / Math.min(cols, hs.length - row * cols);
+      const x = W * (0.04 + u * (m === 2 ? 0.73 : 0.92));
+      let y = (m === 2 ? 267 : m === 0 ? 145 : 169) + row * Math.min(35, 80 / rows) + (m === 0 ? 23 * sin(u * pi) : sin(i * 3.8 + t * 0.65) * 13);
+      if (m === 2) y -= row * 29;
+      const on = done(h, curDay);
+      const col = colors[i % 8];
+      const z = Math.min(1, W / cols / 42) * (on && h.id === selected ? (moving ? Math.min(1, (now - start) / 520 + 0.1) : 1) : 1);
+      dots.push([x, y, h]);
+      if ((m === 0 || m === 1) && i % cols) {
+        const [a, b] = dots[i - 1];
+        line(a, b - (m ? 0 : 21), x, y - (m ? 0 : 21), '#fff7dd88');
+        if (!m) {
+          for (let j = 1; j < 8; j++) {
+            const X = a + ((x - a) * j) / 8;
+            const Y = b + ((y - b) * j) / 8 - 21;
+            shine(X, Y, 6);
+            circle(X, Y, 1.4, '#fffedf');
+          }
+        }
+      }
+      if (on) shine(x, y, 34 + sin(i + t * 2) * 4, col);
+      at(x, y, z, () => {
+        if (m === 0) {
+          line(0, -21, 0, -10, '#ffe6ad');
+          rect(-4, -14, 8, 6, '#e2be78');
+          const g = c.createRadialGradient(-4, -5, 0, 0, 0, 12);
+          g.addColorStop(0, '#fff');
+          g.addColorStop(0.45, on ? col : '#8ea4bf');
+          g.addColorStop(1, on ? '#ffe3a0' : '#3e5775');
+          circle(0, 0, 11, g);
+          line(-10, 2, 10, 2, '#ffefc8', 2);
+          star(0, 0, 5, '#fff8db');
+        }
+        if (m === 1) {
+          if (on) shine(0, 0, 25);
+          star(0, 0, on ? 15 : 8, on ? '#fffbd4' : '#b1bddb');
+        }
+        if (m === 2) {
+          line(0, 25, 0, 0, '#76c685', 3);
+          circle(7, 15, 9, '#82ce75', 4, -0.6);
+          circle(-7, 19, 9, '#69b369', 4, 0.6);
+          if (on) flower(0, 0, 1, col);
+          else circle(0, 0, 5, '#bada8a', 8);
+        }
+        if (m === 3) {
+          circle(0, 7, 21, '#cb9ab6', 10);
+          for (let j = -2; j <= 2; j++) circle(j * 6, 5, 5, '#f1c5ce', 9, -j * 0.3);
+          circle(0, -4, 12, on ? '#fff8e6' : '#6486a1');
+          circle(-4, -8, 4, '#ffffff99');
+        }
+        if (m === 4) {
+          circle(0, 0, 23, '#39816e', 18);
+          if (on) flower(0, 0, 1, col, true);
+          else circle(0, -3, 6, '#a7c697', 11);
+          c.strokeStyle = '#bcffff55';
+          c.beginPath();
+          c.ellipse(0, 0, 23 + ((t * 9) % 22), 18 + ((t * 9) % 22), 0, 0, T);
+          c.stroke();
+        }
+      });
+    });
+  }
+
+  animate(start);
+  el.onpointermove = (e) => {
+    if (PUBLIC_VIEWS.has(view)) return;
+    const x = e.offsetX / scale;
+    const y = e.offsetY / scale;
+    const a = dots.find(([u, v]) => Math.hypot(x - u, y - v) < 21);
+    el.style.cursor = a ? 'pointer' : 'default';
+    if (hint) {
+      hint.hidden = !a;
+      if (a) {
+        hint.textContent = `${a[2].name} · ${done(a[2], curDay) ? 'Done' : 'Open'}`;
+        hint.style.left = `${Math.min(w - 74, Math.max(74, x * scale))}px`;
+        hint.style.top = `${y * scale}px`;
+      }
+    }
+  };
+  el.onpointerleave = () => {
+    if (hint) hint.hidden = true;
+  };
+  el.onclick = (e) => {
+    if (PUBLIC_VIEWS.has(view)) return;
+    const a = dots.find(([u, v]) => Math.hypot(e.offsetX / scale - u, e.offsetY / scale - v) < 21);
+    if (a) flip(a[2].id);
+  };
+}
+
+// Expose only required UI callbacks to inline handlers in preserved templates
+Object.assign(window, {
+  $,
+  go,
+  goCurrentView,
+  navAuth,
+  setScene,
+  setLaunch,
+  setDayField,
+  shift,
+  quick,
+  edit,
+  removeItem,
+  toggle,
+  step,
+  moveItemToToday,
+  habitEdit,
+  archive,
+  flip,
+  drink,
+  rest,
+  updateJournalNote,
+  saveJournalClick,
+  refreshNote,
+  historyList,
+  printNote,
+  setMood,
+  book,
+  updateBookNote,
+  finishCurrentBook,
+  readPage,
+  startBreath,
+  updateReview,
+  backup,
+  restore,
+  customize,
+  setTheme,
+  cycleLight,
+  toggleDark,
+  setup,
+  setupDraftPick,
+  searchAll,
+  findAll,
+  goalFrom,
+  closePop,
+  enterGuestMode,
+  doLogout,
+  doResendVerification,
+  manualSyncNow,
+  manualMigration,
+  openConflicts,
+  doAccountExport,
+  openDeleteAccountModal,
+  openPrivacy,
+  openTerms,
+  save,
+  commit,
+  render,
+  today,
+});
+
+// Real live getters (Object.assign copies values instead of getter descriptors!)
+Object.defineProperties(window, {
+  day: { get: () => day, configurable: true },
+  db: { get: () => db, configurable: true },
+  view: { get: () => view, configurable: true },
+});
+
+window.addEventListener('resize', () => {
+  if ($('art')) startArt();
+});
+
+window.addEventListener('online', () => {
+  if (currentUser) {
+    flushSyncQueue(currentScope(), currentUser.id, () => db).catch(() => {});
+  } else {
+    syncState = { ...syncState, status: 'Saved locally' };
+    const pill = $('syncPill');
+    if (pill) pill.textContent = formatSyncLabel(syncState);
+  }
+});
+
+window.addEventListener('offline', () => {
+  syncState = { ...syncState, status: 'Offline' };
+  const pill = $('syncPill');
+  if (pill) {
+    pill.textContent = 'Offline';
+    pill.className = syncStatusClass('Offline');
+  }
+});
+
+// ============================================================================
+// Bootstrap
+// ============================================================================
+async function bootstrap() {
+  const dismissBtn = $('remindDismiss');
+  if (dismissBtn) dismissBtn.onclick = () => ($('remind').hidden = true);
+
+  // Load guest theme preference immediately so the landing page feels warm & personalized
+  const legacy = readLegacyLocalData();
+  if (legacy) {
+    db = legacy;
+  } else {
+    const cachedGuest = await loadLocalState('guest');
+    if (cachedGuest?.data && validatePlannerData(cachedGuest.data)) {
+      db = cachedGuest.data;
+    }
+  }
+
+  // Detect Supabase password recovery links cleanly before stripping URL hash tokens
+  if (typeof window !== 'undefined' && /type=recovery/.test(window.location.hash)) {
+    recoveryMode = true;
+  }
+
+  if (isSupabaseConfigured) {
+    subscribeAuthChanges(async (event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        recoveryMode = true;
+        currentSession = session;
+        currentUser = session?.user || null;
+        view = 'ResetPassword';
+        render();
+        return;
+      }
+      if (event === 'SIGNED_OUT') {
+        currentSession = null;
+        currentUser = null;
+        userProfile = null;
+        if (!guestMode) {
+          db = createDefaultPlannerState();
+          view = 'Landing';
+          render();
+        }
+      }
+    });
+
+    const session = await getCurrentSession();
+    clearSensitiveUrlState();
+    if (session) {
+      await handleAuthenticatedSession(session);
+    } else {
+      view = recoveryMode ? 'ResetPassword' : 'Landing';
+      render();
+    }
+  } else {
+    view = 'Landing';
+    render();
+  }
+
+  // Register offline static shell service worker in production over HTTPS/localhost
+  if (import.meta.env.PROD && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+}
+
+bootstrap();

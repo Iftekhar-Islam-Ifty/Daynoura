@@ -864,6 +864,10 @@ async function handleAuthenticatedSession(session) {
   }
 
   db = baseState;
+  if (!String(db.name || '').trim()) {
+    const resolvedName = greetingName();
+    if (resolvedName) db.name = resolvedName;
+  }
   lastSyncAt = await getMeta(`lastSync:${scope}`);
 
   if (recoveryMode) {
@@ -998,7 +1002,7 @@ function accountPage() {
   const caps = getAuthCapabilities();
   const email = currentUser?.email || '';
   const tz = userProfile?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  const displayName = userProfile?.display_name || db.name || '';
+  const displayName = userProfile?.display_name || db.name || String(currentUser?.user_metadata?.display_name || '').trim().slice(0, 64);
   const syncText = `${formatSyncLabel(syncState)}${syncState.pendingCount ? ` (${syncState.pendingCount} pending)` : ''}`;
 
   if (!currentUser) {
@@ -1901,7 +1905,7 @@ function settings() {
   return `<div class="two">
     <article>${title('My planner', btn('Guided setup', 'setup()'))}
       <form id="custom" onsubmit="event.preventDefault();customize(this)">
-        ${field('name', 'Name', db.name, 'text', 'maxlength="24"')}
+        ${field('name', 'Name', db.name, 'text', 'maxlength="64"')}
         ${field('water', 'Water goal · glasses', db.water, 'number', 'min="1" max="32" required')}
         ${field('sleep', 'Sleep goal · hours', db.sleep, 'number', 'min="1" max="12" step=".25" required')}
         <label>Landscape<select name="scene">${opts(scenes, db.scene)}</select></label>
@@ -1936,7 +1940,7 @@ function setTheme(i) {
 function customize(f) {
   const a = Object.fromEntries(new FormData(f));
   Object.assign(db, {
-    name: String(a.name || '').trim().slice(0, 24),
+    name: String(a.name || '').trim().slice(0, 64),
     water: Math.min(32, Math.max(1, Math.round(Number(a.water) || 8))),
     sleep: Math.min(12, Math.max(1, Number(a.sleep) || 8)),
     scene: Number(a.scene) || 0,
@@ -1949,9 +1953,30 @@ function customize(f) {
   go('Today');
 }
 
+function greetingPeriod(h = new Date().getHours()) {
+  if (h < 5 || h >= 21) return 'night';
+  if (h < 12) return 'morning';
+  if (h < 18) return 'afternoon';
+  return 'evening';
+}
+
+function greetingName() {
+  const candidates = [
+    db.name,
+    userProfile?.display_name,
+    currentUser?.user_metadata?.display_name,
+    currentUser?.email ? currentUser.email.split('@')[0] : '',
+  ];
+  for (const raw of candidates) {
+    const trimmed = String(raw || '').trim().slice(0, 64);
+    if (trimmed) return trimmed;
+  }
+  return '';
+}
+
 function greeting() {
-  const h = new Date().getHours();
-  return `Good ${h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening'}${db.name ? `, ${esc(db.name)}` : ''}`;
+  const name = greetingName();
+  return `Good ${greetingPeriod()}${name ? `, ${esc(name)}` : ''}`;
 }
 
 function hero() {
@@ -2109,7 +2134,10 @@ function reminders() {
     seenHour = now.getHours();
     if ($('art')) {
       const h1 = $('sky')?.querySelector('h1');
-      if (h1) h1.textContent = `Good ${seenHour < 12 ? 'morning' : seenHour < 18 ? 'afternoon' : 'evening'}${db.name ? `, ${db.name}` : ''}`;
+      if (h1) {
+        const name = greetingName();
+        h1.textContent = `Good ${greetingPeriod(seenHour)}${name ? `, ${name}` : ''}`;
+      }
       startArt();
     }
   }

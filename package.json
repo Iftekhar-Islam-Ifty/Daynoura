@@ -1,8 +1,8 @@
 {
-  "name": "glow-planner-offline",
+  "name": "daynoura",
   "private": true,
   "version": "1.0.0",
-  "description": "Offline personal planner with animated scenes",
+  "description": "Daynoura — Light for your daily rhythm. Offline-first personal planner with animated scenes.",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000",
     "build": "vite build",

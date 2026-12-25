@@ -1,5 +1,5 @@
 -- ============================================================================
--- Glow Planner — Additive Non-Destructive History Protection Migration
+-- Daynoura — Additive Non-Destructive History Protection Migration
 -- ============================================================================
 -- Safe to run on top of supabase/schema.sql.
 -- ONLY adds nullable columns and a new RLS-protected snapshot table.

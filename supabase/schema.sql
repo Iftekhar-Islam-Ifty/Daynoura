@@ -1,5 +1,5 @@
 -- ============================================================================
--- Glow Planner — Supabase PostgreSQL Schema & Row Level Security (RLS)
+-- Daynoura — Supabase PostgreSQL Schema & Row Level Security (RLS)
 -- ============================================================================
 -- Security invariants:
 --   1. Every user-owned table has a `user_id` column referencing auth.users(id)

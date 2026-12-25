@@ -1,5 +1,5 @@
 -- ============================================================================
--- Glow Planner — RLS Verification Tests (run in Supabase SQL Editor)
+-- Daynoura — RLS Verification Tests (run in Supabase SQL Editor)
 -- ============================================================================
 -- All tests run inside a transaction that ROLLS BACK so no test rows remain.
 -- Prerequisites:

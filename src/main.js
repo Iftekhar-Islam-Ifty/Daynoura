@@ -430,7 +430,7 @@ function render() {
   day = db.days[date] ??= emptyDay();
 
   $('side').innerHTML =
-    `<b class="logo" onclick="go('Index')">✧ Glow</b>` +
+    `<b class="logo" onclick="go('Index')">✧ Daynoura</b>` +
     btn('⌕　Search', 'findAll()') +
     Object.entries(groups)
       .map(
@@ -520,7 +520,7 @@ function landingPage() {
   return `
     <div class="landing-wrap">
       <div class="landing-nav">
-        <b class="logo" style="padding:0">✧ Glow Planner</b>
+        <b class="logo" style="padding:0">✧ Daynoura</b>
         <div class="flex">
           ${btn(db.dark ? '☼ Light' : '☾ Dark', 'toggleDark()', 'mini')}
           ${btn('Log in', "go('Login')", 'mini')}
@@ -533,7 +533,7 @@ function landingPage() {
       <section class="landing-hero">
         <canvas id="art"></canvas>
         <div id="sky">
-          <h1>A calm, private home for your days.</h1>
+          <h1>Light for your daily rhythm.</h1>
           <p>Track habits, water, sleep, journal notes, goals, dreams, and reading offline-first — with optional encrypted-in-transit Supabase cloud sync protected by Row Level Security.</p>
           <div class="flex landing-actions">
             ${btn('Create free account', "go('Signup')", 'primary')}
@@ -563,7 +563,7 @@ function landingPage() {
       </div>
 
       <div class="footer-links">
-        <span>Glow Planner · Offline-first personal planner</span>
+        <span>Daynoura · Light for your daily rhythm.</span>
         <div class="flex">
           ${btn('Privacy Policy', 'openPrivacy()', 'plain mini')}
           ${btn('Terms of Service', 'openTerms()', 'plain mini')}
@@ -583,7 +583,7 @@ function loginPage() {
   return `
     <div class="auth-wrap">
       <div class="row" style="margin-bottom:14px">
-        <b class="logo" style="padding:0" onclick="go('Landing')">✧ Glow</b>
+        <b class="logo" style="padding:0" onclick="go('Landing')">✧ Daynoura</b>
         ${btn('← Back', "go('Landing')", 'mini')}
       </div>
       <article>
@@ -615,7 +615,7 @@ function signupPage() {
   return `
     <div class="auth-wrap">
       <div class="row" style="margin-bottom:14px">
-        <b class="logo" style="padding:0" onclick="go('Landing')">✧ Glow</b>
+        <b class="logo" style="padding:0" onclick="go('Landing')">✧ Daynoura</b>
         ${btn('← Back', "go('Landing')", 'mini')}
       </div>
       <article>
@@ -660,7 +660,7 @@ function forgotPasswordPage() {
   return `
     <div class="auth-wrap">
       <div class="row" style="margin-bottom:14px">
-        <b class="logo" style="padding:0" onclick="go('Landing')">✧ Glow</b>
+        <b class="logo" style="padding:0" onclick="go('Landing')">✧ Daynoura</b>
         ${btn('← Back', "go('Login')", 'mini')}
       </div>
       <article>
@@ -680,7 +680,7 @@ function resetPasswordPage() {
     <div class="auth-wrap">
       <article>
         <h2>Set a new password</h2>
-        <p class="dim">Choose a strong new password for your Glow Planner account.</p>
+        <p class="dim">Choose a strong new password for your Daynoura account.</p>
         ${authAlerts()}
         <form id="resetForm">
           ${field('password', 'New password (min 10 chars, upper, lower, number)', '', 'password', 'required minlength="10" autocomplete="new-password"')}
@@ -884,7 +884,7 @@ async function handleAuthenticatedSession(session) {
 }
 
 async function doLogout() {
-  const confirmed = await askConfirm('Log out', 'Are you sure you want to log out of your Glow Planner account?', 'Log out');
+  const confirmed = await askConfirm('Log out', 'Are you sure you want to log out of your Daynoura account?', 'Log out');
   if (!confirmed) return;
   await signOutAccount();
   currentSession = null;
@@ -928,7 +928,7 @@ async function maybePromptMigration(userId) {
     closePop();
   };
   $('migExport').onclick = () => {
-    downloadJson(legacy, `Glow-Local-Before-Import-${today()}.json`);
+    downloadJson(legacy, `Daynoura-Local-Before-Import-${today()}.json`);
     toast('Local backup exported');
   };
   $('migImport').onclick = async () => {
@@ -1010,7 +1010,7 @@ function accountPage() {
       <div class="two">
         <article>
           ${title('Account & cloud sync')}
-          <p class="dim">You are currently using Glow Planner locally on this device. All changes save to IndexedDB and <code>GlowPlanner.v2</code>.</p>
+          <p class="dim">You are currently using Daynoura locally on this device. All changes save to IndexedDB and <code>GlowPlanner.v2</code>.</p>
           ${configNoticeBanner()}
           <div class="flex" style="margin-top:12px">
             ${btn('Create account', "go('Signup')", 'primary')}
@@ -1183,7 +1183,7 @@ async function openConflicts() {
 async function doAccountExport() {
   toast('Preparing export…');
   const data = await exportAccountData(currentUser?.id || null, db);
-  downloadJson(data, `Glow-Account-Export-${today()}.json`);
+  downloadJson(data, `Daynoura-Account-Export-${today()}.json`);
   toast('Account export downloaded');
 }
 
@@ -1233,10 +1233,10 @@ function openDeleteAccountModal() {
 function openPrivacy() {
   popup(
     'Privacy Policy (Placeholder)',
-    `<p><strong>What Glow Planner stores:</strong> your profile name, timezone, planner preferences, habits, habit logs, water and sleep logs, journal notes, memories, moods, gratitude entries, tasks, goals, dreams, library books, meals, workouts, groceries, self-care logs, and weekly reviews.</p>
+    `<p><strong>What Daynoura stores:</strong> your profile name, timezone, planner preferences, habits, habit logs, water and sleep logs, journal notes, memories, moods, gratitude entries, tasks, goals, dreams, library books, meals, workouts, groceries, self-care logs, and weekly reviews.</p>
      <p><strong>Local mode:</strong> data stays inside your browser (IndexedDB / localStorage).</p>
      <p><strong>Cloud account mode:</strong> data is stored in your Supabase PostgreSQL project with Row Level Security so only your authenticated account can read or modify your rows.</p>
-     <p><strong>No silent tracking:</strong> Glow Planner does not load third-party analytics or advertising trackers.</p>
+     <p><strong>No silent tracking:</strong> Daynoura does not load third-party analytics or advertising trackers.</p>
      <p class="dim">Replace this placeholder with your final legal privacy policy before public launch.</p>`,
     true
   );
@@ -1245,7 +1245,7 @@ function openPrivacy() {
 function openTerms() {
   popup(
     'Terms of Service (Placeholder)',
-    `<p>Glow Planner is provided as a personal productivity and reflection tool. You retain ownership of all entries you write and may export or delete them at any time.</p>
+    `<p>Daynoura is provided as a personal productivity and reflection tool. You retain ownership of all entries you write and may export or delete them at any time.</p>
      <p>Please keep regular JSON backups of important entries. Do not store payment card numbers, government IDs, or medical secrets inside planner notes.</p>
      <p class="dim">Replace this placeholder with your final legal terms of service before public launch.</p>`,
     true
@@ -1860,11 +1860,11 @@ function wheel() {
       const v = ['Habits', 'Goals', 'Daily plan', 'Journal', 'Dreams', 'Today'][i];
       return `<g role="button" tabindex="0" onclick="go('${v}')" onkeydown="if(event.key==='Enter')this.onclick()"><path fill="${i % 2 ? '#f6cddc' : '#d6c3ef'}" d="M${p(i, 187)}A187 187 0 0 1 ${p(i + 1, 187)}L${p(i + 1, 75)}A75 75 0 0 0 ${p(i, 75)}Z"/><text x="${x}" y="${y}" font-family="Georgia" font-size="19" text-anchor="middle" fill="#412d49">${l}<tspan x="${x}" dy="17" font-size="12">${esc(subs[i])}</tspan></text></g>`;
     })
-    .join('')}<circle cx="200" cy="200" r="69" fill="#35213e"/><text x="200" y="210" fill="#fff" font-family="Georgia" text-anchor="middle" font-size="32">Glow</text></svg>${btn('Open Today', "go('Today',today())", 'primary')} ${btn('Replay intro', 'render()')}<label><input type="checkbox" onchange="setLaunch(checked)" ${db.launch ? 'checked' : ''}> Play on launch</label></div>`;
+    .join('')}<circle cx="200" cy="200" r="69" fill="#35213e"/><text x="200" y="209" fill="#fff" font-family="Georgia" text-anchor="middle" font-size="25">Daynoura</text></svg>${btn('Open Today', "go('Today',today())", 'primary')} ${btn('Replay intro', 'render()')}<label><input type="checkbox" onchange="setLaunch(checked)" ${db.launch ? 'checked' : ''}> Play on launch</label></div>`;
 }
 
 function backup() {
-  downloadJson(db, `Glow-${today()}.json`);
+  downloadJson(db, `Daynoura-${today()}.json`);
   toast('Backup downloaded');
 }
 
@@ -1897,7 +1897,7 @@ async function restore(file) {
     go('Today', today());
     toast('Backup restored');
   } catch {
-    showNotice('Restore failed', 'Could not restore this file. Choose a valid Glow JSON backup.');
+    showNotice('Restore failed', 'Could not restore this file. Choose a valid Daynoura JSON backup.');
   }
 }
 
@@ -2065,7 +2065,7 @@ function pages() {
       return `<article>${title('Offline data & backup')}
         <p>Your entries are saved locally in IndexedDB (and <code>GlowPlanner.v2</code> in offline mode). Download a JSON copy before clearing browser data.</p>
         <div class="flex">${btn('Download backup', 'backup()', 'primary')}${currentUser ? btn('Export cloud account', 'doAccountExport()') : ''}</div>
-        <label>Restore a Glow JSON backup, including the earlier demo<input type="file" accept=".json" onchange="restore(files[0])"></label>
+        <label>Restore a Daynoura or Glow JSON backup, including the earlier demo<input type="file" accept=".json" onchange="restore(files[0])"></label>
       </article>`;
     case 'Meals':
     case 'Workouts':
@@ -2081,7 +2081,7 @@ function setup(i = 0) {
   if (!i) setupDraft = { ...db };
   const d = setupDraft;
   const steps = [
-    ['Your name', field('name', 'How should Glow greet you?', d.name, 'text', 'maxlength="24" autofocus')],
+    ['Your name', field('name', 'How should Daynoura greet you?', d.name, 'text', 'maxlength="64" autofocus')],
     [
       'Pick your view',
       scenes

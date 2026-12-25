@@ -26,5 +26,5 @@ app.use((req, res) => {
 });
 
 app.listen(PORT, HOST, () => {
-  console.log(`Glow Planner listening at http://${HOST}:${PORT}`);
+  console.log(`Daynoura listening at http://${HOST}:${PORT}`);
 });

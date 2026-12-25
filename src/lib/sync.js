@@ -1,4 +1,4 @@
-// Offline-first synchronization engine for Glow Planner
+// Offline-first synchronization engine for Daynoura
 // Strategy: Last-write-wins using updated_at timestamps.
 // Conflicts are preserved in IndexedDB `conflicts` store rather than silently discarded.
 // Never logs journal content, notes, tokens, or personal planner entries.

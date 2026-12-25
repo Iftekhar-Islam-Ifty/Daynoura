@@ -1,4 +1,4 @@
-// Security & validation utilities for Glow Planner
+// Security & validation utilities for Daynoura
 // Pure functions (safe to import in both browser and Node.js tests).
 
 export const ALLOWED_ITEM_KINDS = [

@@ -1,4 +1,6 @@
-# Glow Planner
+# Daynoura
+
+*Light for your daily rhythm.*
 
 An offline-first personal planner with animated canvas scenes, habits, water tracking, sleep tracking, journal, tasks, goals, dreams, library, meals, workouts, self-care, breathing exercise, themes, backup/restore — upgraded to support **multi-user Supabase authentication, PostgreSQL Row Level Security (RLS), idempotent `GlowPlanner.v2` migration, and IndexedDB offline sync**.
 
@@ -36,7 +38,7 @@ Open `http://localhost:3000`. The app works immediately in **offline / local mod
 ## Project Structure
 
 - `index.html` — Vite app entry point (legacy standalone file preserved as `Glow-Planner.html`)
-- `src/styles/glow.css` — preserved Glow Planner styles, themes, responsive rules, and auth/landing screens
+- `src/styles/glow.css` — preserved Daynoura styles, themes, responsive rules, and auth/landing screens
 - `src/main.js` — preserved planner UI, 5 animated canvas scenes, widgets, and auth/sync orchestration
 - `src/lib/supabase.js` — Supabase client (`VITE_SUPABASE_URL` / `VITE_SUPABASE_PUBLISHABLE_KEY`, PKCE auth)
 - `src/lib/auth.js` — signup, email verification, login, logout, password reset, re-auth, export, delete
@@ -56,7 +58,7 @@ Open `http://localhost:3000`. The app works immediately in **offline / local mod
 1. Every edit saves immediately to **IndexedDB** (`glow-planner-offline`). Guest mode also mirrors to `GlowPlanner.v2` in `localStorage`.
 2. When signed in, changes enqueue in `syncQueue` and push to Supabase automatically when online.
 3. Failed pushes retry with exponential backoff (2s → 4s → 8s → 16s → 30s).
-4. **Conflict strategy:** initial **last-write-wins** using `updated_at` timestamps. When both local and cloud snapshots diverged, Glow Planner saves a conflict snapshot inside IndexedDB (`conflicts` store) viewable under **Settings → Account → View conflicts** so edits are never silently discarded.
+4. **Conflict strategy:** initial **last-write-wins** using `updated_at` timestamps. When both local and cloud snapshots diverged, Daynoura saves a conflict snapshot inside IndexedDB (`conflicts` store) viewable under **Settings → Account → View conflicts** so edits are never silently discarded.
 
 ## Scripts
 

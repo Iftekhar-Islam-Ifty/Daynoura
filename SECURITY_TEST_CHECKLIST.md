@@ -1,4 +1,4 @@
-# Glow Planner — Security & Verification Checklist
+# Daynoura — Security & Verification Checklist
 
 > **Honest status note:** Local unit/build checks ran inside this workspace. Items requiring a live Supabase project (`VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`) **must be run against your own Supabase project** before claiming the deployment is production-secure.
 

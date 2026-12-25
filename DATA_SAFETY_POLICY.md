@@ -1,6 +1,6 @@
 # Data Safety & Update Guarantee Guide
 
-Glow Planner separates **UI / layout code** from **user data** so redesigns, feature additions, and theme updates do not erase user history.
+Daynoura separates **UI / layout code** from **user data** so redesigns, feature additions, and theme updates do not erase user history.
 
 ## Safeguards Built Into the App
 

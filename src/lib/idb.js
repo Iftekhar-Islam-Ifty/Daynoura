@@ -1,4 +1,4 @@
-// Offline-first IndexedDB storage for Glow Planner
+// Offline-first IndexedDB storage for Daynoura
 // Stores structured planner state per scope (guest or user:<id>),
 // pending sync queue entries, preserved conflict snapshots, and metadata.
 // Falls back cleanly to in-memory / localStorage if IndexedDB is unavailable.

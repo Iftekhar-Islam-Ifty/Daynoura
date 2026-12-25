@@ -1,8 +1,8 @@
-// Glow Planner — Static App Shell Service Worker
+// Daynoura — Static App Shell Service Worker
 // Caches ONLY static same-origin shell assets for offline use after first load.
 // NEVER caches Supabase auth tokens, API calls, or user planner data.
 
-const CACHE_NAME = 'glow-planner-shell-v1';
+const CACHE_NAME = 'daynoura-shell-v1';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

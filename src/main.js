@@ -2264,7 +2264,7 @@ function timeline() {
           `<button type="button" onclick="edit('${sanitizeItemKind(x.kind)}','${safeId(x.id)}')" style="left:${Math.min(70, parseInt(x.time, 10) * 4.16)}%;top:${(i % 4) * 28 + 5}px">${esc(`${x.time} ${x.name}`)}</button>`
       )
       .join('')}${date === today() ? `<div style="position:absolute;left:${(new Date().getHours() / 24) * 100}%;height:100%;width:1px;background:white"></div>` : ''}
-      <div class="row" style="position:absolute;bottom:0;color:white;background:#16284588;width:100%;padding:2px 9px;font-size:12px">0h <span>6am</span><span>Noon</span><span>6pm</span>24h</div></div></article>`;
+      <div class="row timeline-axis"><span>0h</span><span>6am</span><span>Noon</span><span>6pm</span><span>24h</span></div></div></article>`;
 }
 
 function carry() {
@@ -2274,20 +2274,69 @@ function carry() {
 
 function tracker() {
   const w = week(date);
-  return `<article>${title('Weekly habits', btn('＋ Add habit', 'habitEdit()'))}<div class="scroll"><table><tr><th>Habit</th>${w
-    .map((k) => `<th>${esc(fmt(k, { weekday: 'short' }))}</th>`)
-    .join('')}</tr>${db.habits
-    .filter((h) => w.some((k) => hab(k).includes(h)))
-    .map(
-      (h) =>
-        `<tr><td>${btn(esc(h.name), `habitEdit('${safeId(h.id)}')`, 'plain')}</td>${w
-          .map(
-            (k) =>
-              `<td>${hab(k).includes(h) ? btn(done(h, read(k)) ? '✓' : '○', `flip('${safeId(h.id)}','${k}')`, done(h, read(k)) ? 'primary mini' : 'mini') : '–'}</td>`
-          )
-          .join('')}</tr>`
-    )
-    .join('')}</table></div></article>`;
+  const t = today();
+  const activeHabits = db.habits.filter((h) => w.some((k) => hab(k).includes(h)));
+  const totalScheduled = activeHabits.reduce((sum, h) => sum + w.filter((k) => hab(k).includes(h)).length, 0);
+  const totalDone = activeHabits.reduce(
+    (sum, h) => sum + w.filter((k) => hab(k).includes(h) && done(h, read(k))).length,
+    0
+  );
+  const subtitle = activeHabits.length
+    ? `<p class="tracker-sub dim">${esc(fmt(w[0], { month: 'short', day: 'numeric' }))} – ${esc(fmt(w[6], { month: 'short', day: 'numeric' }))} · <span class="num">${totalDone} of ${totalScheduled}</span> completed</p>`
+    : '';
+  const body = activeHabits.length
+    ? `<div class="tracker-scroll"><table class="tracker-table">
+        <thead>
+          <tr>
+            <th class="tracker-col-habit">Habit</th>
+            ${w
+              .map((k) => {
+                const cls = [k === t ? 'tracker-today' : '', k === date ? 'tracker-selected' : ''].filter(Boolean).join(' ');
+                const fullDow = esc(fmt(k, { weekday: 'short' }));
+                const shortDow = esc(fmt(k, { weekday: 'narrow' }));
+                const dayNum = +k.slice(-2);
+                return `<th class="${cls}" scope="col" title="${esc(fmt(k, { weekday: 'long', month: 'short', day: 'numeric' }))}">
+                  <span class="th-dow-full">${fullDow}</span><span class="th-dow-short">${shortDow}</span>
+                  <span class="th-day num">${dayNum}</span>
+                </th>`;
+              })
+              .join('')}
+            <th class="tracker-col-score" scope="col">Done</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${activeHabits
+            .map((h) => {
+              const scheduledDays = w.filter((k) => hab(k).includes(h));
+              const doneCount = scheduledDays.filter((k) => done(h, read(k))).length;
+              const completeRow = scheduledDays.length > 0 && doneCount === scheduledDays.length;
+              return `<tr>
+                <td class="tracker-col-habit">
+                  <button type="button" class="tracker-name" onclick="habitEdit('${safeId(h.id)}')" title="Edit ${esc(h.name)}">
+                    <span class="tracker-name-text">${esc(h.name)}</span>
+                    <span class="tracker-name-score num">${doneCount}/${scheduledDays.length}</span>
+                  </button>
+                </td>
+                ${w
+                  .map((k) => {
+                    const isScheduled = hab(k).includes(h);
+                    const isDone = isScheduled && done(h, read(k));
+                    const tdCls = [k === t ? 'tracker-today' : '', k === date ? 'tracker-selected' : ''].filter(Boolean).join(' ');
+                    if (!isScheduled) {
+                      return `<td class="${tdCls}"><span class="tracker-off" aria-hidden="true">·</span></td>`;
+                    }
+                    const label = `${isDone ? 'Mark undone' : 'Mark done'}: ${h.name} on ${fmt(k, { weekday: 'short', month: 'short', day: 'numeric' })}`;
+                    return `<td class="${tdCls}"><button type="button" class="tracker-dot ${isDone ? 'is-done' : ''}" onclick="flip('${safeId(h.id)}','${k}')" aria-pressed="${isDone}" aria-label="${esc(label)}">${isDone ? navIcon('Check', 14) : ''}</button></td>`;
+                  })
+                  .join('')}
+                <td class="tracker-col-score num ${completeRow ? 'is-complete' : ''}">${doneCount}/${scheduledDays.length}</td>
+              </tr>`;
+            })
+            .join('')}
+        </tbody>
+      </table></div>`
+    : `<div class="habit-empty"><strong>No habits scheduled this week</strong><span>Add a habit to track your daily rhythm across the week.</span></div>`;
+  return `<article class="tracker-card">${title('Weekly habits', btn('＋ Add habit', 'habitEdit()', 'mini'))}${subtitle}${body}</article>`;
 }
 
 function review() {

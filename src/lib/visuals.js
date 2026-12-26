@@ -24,6 +24,7 @@ const ICON_PATHS = {
   Journal: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5Z"/><path d="M4 19.5V5.5M9 8h7M9 12h5"/>',
   Notebook: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   Library: '<path d="M4 19.5V5a2 2 0 0 1 2-2h3v18H6a2 2 0 0 1-2-1.5Z"/><path d="M9 3h5v18H9ZM14 6l4-1 2 14-4 1Z"/>',
+  Sleep: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/><path d="M18 4v3M16.5 5.5h3" stroke-width="1.6"/>',
   Orchard: '<path d="M12 22V11"/><path d="M12 14c-4 0-6-2.5-6-6 3.5 0 6 2 6 6ZM12 11c0-4 2.5-7 6-7 0 4-2.5 7-6 7Z"/><path d="M7 22h10"/>',
   Breathe: '<circle cx="12" cy="12" r="3"/><circle cx="12" cy="6.5" r="3.5" opacity=".7"/><circle cx="12" cy="17.5" r="3.5" opacity=".7"/><circle cx="6.5" cy="12" r="3.5" opacity=".7"/><circle cx="17.5" cy="12" r="3.5" opacity=".7"/>',
   Customize: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
@@ -213,6 +214,96 @@ export function orchardTreeSvg(level) {
     <circle cx="108" cy="36" r="20" fill="#f6b2cb"/>
     <circle cx="92" cy="24" r="14" fill="#fbd2e2"/>
     <circle cx="50" cy="112" r="2.5" fill="#f7bdd3"/><circle cx="132" cy="116" r="2" fill="#f2a7c3"/><circle cx="116" cy="108" r="2" fill="#fbd2e2"/>
+  </svg>`;
+}
+
+const BOOK_PALETTES = [
+  { bg: '#2f6587', bg2: '#1d4460', wave1: '#e6d39c', wave2: '#75a7c2', accent: '#3c779c', spine: '#2a5a79', band: '#e6d39c', ink: '#fffaf0', pattern: 'waves' },
+  { bg: '#b89448', bg2: '#8d6c2c', wave1: '#f4e4bd', wave2: '#d9be78', accent: '#b89448', spine: '#8d6c2c', band: '#f3e1b4', ink: '#fffaf0', pattern: 'bands' },
+  { bg: '#3f766a', bg2: '#274f47', wave1: '#d8eadf', wave2: '#6ea89a', accent: '#3f766a', spine: '#2e5e54', band: '#cde4d8', ink: '#fffaf0', pattern: 'arc' },
+  { bg: '#a85a5c', bg2: '#783a3e', wave1: '#f4d6cc', wave2: '#cf8282', accent: '#a85a5c', spine: '#7d3d41', band: '#f1cfc4', ink: '#fffaf0', pattern: 'waves' },
+  { bg: '#4e5b8c', bg2: '#313a61', wave1: '#e6c9a8', wave2: '#8391c4', accent: '#4e5b8c', spine: '#3d4772', band: '#e6cfa8', ink: '#fffaf0', pattern: 'arc' },
+  { bg: '#6c5a7a', bg2: '#483a54', wave1: '#eed8e6', wave2: '#9c86ae', accent: '#6c5a7a', spine: '#52425f', band: '#ead2e1', ink: '#fffaf0', pattern: 'bands' },
+  { bg: '#9e6c45', bg2: '#6f482a', wave1: '#f4dfc4', wave2: '#c9966e', accent: '#9e6c45', spine: '#7a5131', band: '#f0d7b8', ink: '#fffaf0', pattern: 'waves' },
+];
+
+export function bookCoverPalette(seed = 0) {
+  let n = 0;
+  if (typeof seed === 'number') {
+    n = Math.abs(Math.floor(seed));
+  } else {
+    const s = String(seed || '');
+    for (let i = 0; i < s.length; i++) n = (n * 31 + s.charCodeAt(i)) % 997;
+  }
+  return BOOK_PALETTES[n % BOOK_PALETTES.length];
+}
+
+export function bookCoverArtSvg(pal) {
+  if (pal.pattern === 'bands') {
+    return `<svg viewBox="0 0 120 72" preserveAspectRatio="none" class="book-art-svg" aria-hidden="true">
+      <rect x="0" y="16" width="120" height="10" fill="${pal.wave2}" opacity=".45"/>
+      <rect x="0" y="32" width="120" height="14" fill="${pal.wave1}" opacity=".8"/>
+      <rect x="0" y="52" width="120" height="9" fill="${pal.wave2}" opacity=".4"/>
+    </svg>`;
+  }
+  if (pal.pattern === 'arc') {
+    return `<svg viewBox="0 0 120 72" preserveAspectRatio="none" class="book-art-svg" aria-hidden="true">
+      <circle cx="92" cy="54" r="34" fill="${pal.wave2}" opacity=".48"/>
+      <circle cx="38" cy="64" r="42" fill="${pal.wave1}" opacity=".72"/>
+      <circle cx="88" cy="18" r="10" fill="${pal.wave1}" opacity=".5"/>
+    </svg>`;
+  }
+  return `<svg viewBox="0 0 120 72" preserveAspectRatio="none" class="book-art-svg" aria-hidden="true">
+    <path d="M0 30 Q30 10 60 30 T120 26 L120 72 L0 72 Z" fill="${pal.wave2}" opacity=".55"/>
+    <path d="M0 44 Q30 24 60 44 T120 42 L120 72 L0 72 Z" fill="${pal.wave1}" opacity=".88"/>
+    <path d="M0 58 Q30 42 60 58 T120 56 L120 72 L0 72 Z" fill="${pal.bg2}" opacity=".55"/>
+  </svg>`;
+}
+
+export function openBookMiniSvg(color = '#6a5b4e') {
+  return `<svg viewBox="0 0 36 26" class="book-mini-svg" aria-hidden="true">
+    <path d="M3 5.5C3 4.1 4.2 3 5.6 3H14c2.2 0 4 1.4 4 3.4V22c-.9-.9-2.4-1.5-4-1.5H5.6A2.6 2.6 0 0 1 3 17.9V5.5Z" fill="#fffdf8" stroke="${color}" stroke-width="1.6" stroke-linejoin="round"/>
+    <path d="M33 5.5C33 4.1 31.8 3 30.4 3H22c-2.2 0-4 1.4-4 3.4V22c.9-.9 2.4-1.5 4-1.5h8.4a2.6 2.6 0 0 0 2.6-2.6V5.5Z" fill="#fffdf8" stroke="${color}" stroke-width="1.6" stroke-linejoin="round"/>
+    <path d="M7.5 8.5h6M7.5 12h6M22.5 8.5h6M22.5 12h4.5" stroke="${color}" stroke-width="1.2" stroke-linecap="round" opacity=".55"/>
+  </svg>`;
+}
+
+export function shelfPlantSvg() {
+  return `<svg viewBox="0 0 64 82" class="shelf-decor-plant" aria-hidden="true">
+    <ellipse cx="32" cy="79" rx="18" ry="3.2" fill="rgba(0,0,0,.3)"/>
+    <path d="M31 54 Q20 34 10 26 Q24 26 32 45Z" fill="#6b9f72"/>
+    <path d="M32 52 Q24 22 25 8 Q35 20 34 46Z" fill="#4f835a"/>
+    <path d="M33 54 Q46 30 55 24 Q42 26 34 48Z" fill="#78ad7b"/>
+    <path d="M32 50 Q42 18 48 12 Q45 30 34 46Z" fill="#5e9367"/>
+    <path d="M32 56 Q16 48 12 42 Q22 42 32 52Z" fill="#82b682"/>
+    <path d="M32 56 Q48 48 52 40 Q42 42 32 52Z" fill="#588a62"/>
+    <path d="M18 54 h28 l-3.5 23 a3 3 0 0 1-3 2.5 H24.5 a3 3 0 0 1-3-2.5 Z" fill="#c98562"/>
+    <rect x="16" y="51" width="32" height="6" rx="2.5" fill="#d99774"/>
+  </svg>`;
+}
+
+export function shelfFrameSvg() {
+  return `<svg viewBox="0 0 58 68" class="shelf-decor-frame" aria-hidden="true">
+    <rect x="6" y="10" width="46" height="54" rx="4" fill="#f6efe2" stroke="#85634b" stroke-width="3.5"/>
+    <rect x="13" y="17" width="32" height="36" rx="2" fill="#e8dfd0"/>
+    <circle cx="34" cy="27" r="4.5" fill="#d9a574"/>
+    <path d="M13 53 L24 37 L33 46 L40 40 L45 53 Z" fill="#7c968d"/>
+    <rect x="16" y="62" width="26" height="4" rx="2" fill="rgba(0,0,0,.22)"/>
+  </svg>`;
+}
+
+export function shelfCatSvg() {
+  return `<svg viewBox="0 0 64 56" class="shelf-decor-cat" aria-hidden="true">
+    <ellipse cx="32" cy="52" rx="22" ry="3.5" fill="rgba(0,0,0,.34)"/>
+    <path d="M46 46 Q57 42 56 31 Q55 24 49 26" stroke="#221d26" stroke-width="6" stroke-linecap="round" fill="none"/>
+    <path d="M14 50 C14 34 22 24 34 24 C46 24 50 35 48 50 Z" fill="#231d27"/>
+    <path d="M18 28 L16 14 L27 21 Z" fill="#231d27"/>
+    <path d="M36 22 L45 12 L46 27 Z" fill="#231d27"/>
+    <circle cx="31" cy="26" r="14" fill="#261f2b"/>
+    <circle cx="26" cy="26" r="2.2" fill="#f2d282"/>
+    <circle cx="36" cy="26" r="2.2" fill="#f2d282"/>
+    <circle cx="26.5" cy="25.5" r=".7" fill="#fff"/>
+    <circle cx="36.5" cy="25.5" r=".7" fill="#fff"/>
   </svg>`;
 }
 

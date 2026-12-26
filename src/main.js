@@ -2525,18 +2525,18 @@ function hero() {
   const effectiveLight = db.light || (hour < 6 || hour >= 19 ? 3 : hour >= 16 ? 2 : 1);
   const dockTone = effectiveLight === 3 || db.dark ? 'dock-night' : effectiveLight === 2 ? 'dock-sunset' : 'dock-day';
 
-  return `<div class="hero-wrap">
+  return `<div class="hero-wrap ${dockTone}">
     <section>
       <canvas id="art"></canvas>
       <div id="sky">
         <div class="hero-top">
+          <button type="button" class="hero-menu-btn" onclick="toggleDrawer()" aria-label="Open menu" title="Menu">${navIcon('SidebarMenu', 18)}</button>
           <div class="hero-copy">
             <h1>${greeting()}</h1>
-            <p class="hero-sub">${esc(fmt(date))} · ${doneCount} of ${totalCount} ${esc(meta.unit)}</p>
+            <p class="hero-sub">${esc(fmt(date))}<span class="hero-sub-count"> · ${doneCount} of ${totalCount} ${esc(meta.unit)}</span></p>
             <div class="hero-tasks mobilehide">${taskSummary()}</div>
           </div>
           <div class="hero-stats">
-            <button type="button" class="hero-menu-btn" onclick="toggleDrawer()" aria-label="Open menu" title="Menu">${navIcon('More', 17)}</button>
             <button type="button" class="hero-stat-btn" onclick="go('Weekly review')" title="Current day streak">${navIcon('Flame', 14)}<span id="heroStreak">${streakCount} d</span></button>
             <button type="button" class="hero-stat-btn" onclick="go('Orchard')" title="Today's XP">${navIcon('Sparkle', 14)}<span id="heroXp">${xpCount} XP</span></button>
           </div>
@@ -2561,6 +2561,7 @@ function hero() {
             )
             .join('')}
         </div>
+        <span class="dock-divider" aria-hidden="true"></span>
         <button type="button" class="dock-scene-btn" onclick="openScenePicker()" title="Change landscape & appearance" aria-label="Change landscape and appearance">
           ${navIcon('Palette', 15)}
         </button>

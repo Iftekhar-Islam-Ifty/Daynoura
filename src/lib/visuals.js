@@ -32,6 +32,7 @@ const ICON_PATHS = {
   Search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   Plus: '<path d="M12 5v14M5 12h14"/>',
   Menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  SidebarMenu: '<path d="M4.5 7.5h15" stroke-width="2"/><path d="M4.5 12h10.5" stroke-width="2"/><path d="M4.5 16.5h15" stroke-width="2"/>',
   More: '<circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/>',
   Logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/>',
   Login: '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="m10 17 5-5-5-5M15 12H3"/>',

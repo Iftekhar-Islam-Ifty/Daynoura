@@ -203,51 +203,11 @@ canvas{display:block;width:100%;height:100%;position:absolute;inset:0;z-index:0}
   white-space:nowrap;text-shadow:none;
 }
 .hero-stat-btn:hover{background:rgba(15,23,42,.62);border-color:rgba(255,255,255,.45)}
+.hero-menu-btn{display:none}
 
-/* Frosted bottom control bar inside living hero */
-.hero-dock{
-  pointer-events:auto;
-  display:flex;align-items:center;justify-content:space-between;gap:10px;
-  flex-wrap:nowrap;
-  padding:8px 10px 8px 12px;
-  border-radius:18px;
-  background:rgba(255,255,255,.84);
-  color:#231f2e;
-  border:1px solid rgba(255,255,255,.65);
-  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
-  box-shadow:0 10px 28px rgba(8,14,32,.22);
-  text-shadow:none;
-}
-.hero-dock-progress{display:flex;align-items:center;gap:10px;min-width:0}
-.hero-dock-badge{
-  width:34px;height:34px;border-radius:11px;
-  display:inline-grid;place-items:center;
-  background:color-mix(in srgb,var(--accent) 18%,#fff);
-  color:color-mix(in srgb,var(--accent) 85%,#1b1724);
-  flex-shrink:0;
-}
-.hero-dock-text{display:flex;flex-direction:column;line-height:1.18;min-width:0}
-.hero-dock-text strong{font-size:13.5px;font-weight:700;font-variant-numeric:tabular-nums;color:#231f2e}
-.hero-dock-text span{font-size:11.5px;color:#575065;white-space:nowrap}
-.hero-dock-controls{display:flex;align-items:center;gap:5px;flex-shrink:0;flex-wrap:nowrap}
-.hero-dock-controls .dock-seg{
-  display:inline-flex;align-items:center;gap:2px;flex-wrap:nowrap;
-  background:rgba(30,26,44,.07);padding:3px;border-radius:12px;
-}
-.hero-dock-controls button{
-  width:34px;height:34px;padding:0;border-radius:10px;border:0;
-  background:transparent;color:#463f54;
-  display:inline-grid;place-items:center;
-}
-.hero-dock-controls button:hover{background:rgba(30,26,44,.1);color:#1f1a29}
-.hero-dock-controls button.dock-on{
-  background:var(--accent);color:#fff;box-shadow:0 3px 10px color-mix(in srgb,var(--accent) 38%,transparent);
-}
-.hero-dock-controls button.dock-scene-btn{
-  border:1px solid rgba(30,26,44,.12);background:#fff;color:#2b2536;
-  width:auto;padding:0 11px;gap:6px;font-size:12.5px;font-weight:500;
-}
-.hero-dock-controls button.dock-scene-btn:hover{background:#f7f3fa;border-color:var(--accent)}
+/* Mobile-only floating capsule dock (hidden on desktop where navbar already provides controls) */
+.hero-wrap{position:relative;margin-bottom:16px}
+.hero-dock{display:none}
 
 /* Keep landing hero overrides clean */
 #sky option{background:#252840}
@@ -628,23 +588,85 @@ th:first-child,td:first-child{text-align:left}
   .scene-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   .light-seg{gap:6px}
   article{padding:16px;border-radius:20px}
+  body.view-today header#topbar{display:none}
+  body.view-today main{padding-top:0}
+  body.view-today .hero-wrap{margin:0 -12px 16px}
+  body.view-today .hero-wrap section{height:clamp(340px,50dvh,460px);border-radius:0 0 28px 28px;box-shadow:0 12px 32px color-mix(in srgb,var(--ink) 14%,transparent)}
+  body.view-today #sky{padding:calc(18px + env(safe-area-inset-top,0px)) 16px 38px}
+  body.view-today .hero-dock{width:calc(100% - 24px);margin:-26px auto 0}
   section{height:clamp(228px,60vw,290px);border-radius:22px}
   #sky{padding:14px 14px 10px}
-  .hero-top{gap:8px}
-  #sky h1{font-size:clamp(20px,5.6vw,27px);line-height:1.08}
-  .hero-sub{font-size:11.5px;margin-top:4px}
-  .hero-stats{gap:4px}
-  .hero-stat-btn{padding:3px 8px;font-size:10.5px;gap:4px}
-  .hero-dock{padding:5px 7px;border-radius:14px;gap:5px;max-width:100%}
-  .hero-dock-progress{gap:7px;min-width:0}
-  .hero-dock-badge{width:29px;height:29px;border-radius:9px}
-  .hero-dock-text strong{font-size:12px}
-  .hero-dock-text span{font-size:10px;max-width:78px;overflow:hidden;text-overflow:ellipsis}
-  .hero-dock-controls{gap:4px}
-  .hero-dock-controls .dock-seg{padding:2px;border-radius:10px}
-  .hero-dock-controls button{width:29px;height:29px;border-radius:8px}
-  .hero-dock-controls .dock-scene-label{display:none}
-  .hero-dock-controls button.dock-scene-btn{width:31px;height:31px;padding:0;justify-content:center}
+  .hero-top{gap:10px}
+  #sky h1{font-size:clamp(24px,6.8vw,32px);line-height:1.08}
+  .hero-sub{font-size:12.5px;margin-top:5px}
+  .hero-stats{gap:6px}
+  .hero-menu-btn{
+    display:inline-flex;align-items:center;justify-content:center;
+    width:34px;height:34px;padding:0;border-radius:50%;
+    background:rgba(15,23,42,.42);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+    border:1px solid rgba(255,255,255,.24);color:#fff;
+    text-shadow:none;flex-shrink:0;
+  }
+  .hero-menu-btn:hover{background:rgba(15,23,42,.62);border-color:rgba(255,255,255,.45)}
+  .hero-stat-btn{padding:4px 10px;font-size:11.5px;gap:5px}
+  .hero-wrap{margin-bottom:14px}
+  .hero-dock{
+    position:relative;z-index:3;
+    width:calc(100% - 16px);
+    margin:-25px auto 0;
+    min-height:50px;
+    pointer-events:auto;
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    flex-wrap:nowrap;
+    padding:6px 8px 6px 8px;
+    border-radius:999px;
+    backdrop-filter:blur(18px) saturate(145%);-webkit-backdrop-filter:blur(18px) saturate(145%);
+    text-shadow:none;
+  }
+  .hero-dock.dock-day{
+    background:rgba(255,255,255,.86);
+    border:1px solid rgba(255,255,255,.85);
+    color:#24202c;
+    box-shadow:0 10px 26px rgba(15,23,42,.14),0 2px 6px rgba(15,23,42,.06);
+  }
+  .hero-dock.dock-sunset{
+    background:rgba(255,244,246,.84);
+    border:1px solid rgba(255,235,240,.85);
+    color:#3a2232;
+    box-shadow:0 10px 26px rgba(84,34,62,.16),0 2px 6px rgba(84,34,62,.08);
+  }
+  .hero-dock.dock-night{
+    background:rgba(18,22,42,.74);
+    border:1px solid rgba(255,255,255,.18);
+    color:#fff;
+    box-shadow:0 12px 28px rgba(4,6,18,.34),0 2px 6px rgba(4,6,18,.18);
+  }
+  .hero-dock-progress{display:flex;align-items:center;gap:8px;min-width:0}
+  .hero-dock-badge{
+    width:36px;height:36px;border-radius:50%;
+    display:inline-flex;align-items:center;justify-content:center;
+    flex-shrink:0;
+  }
+  .dock-day .hero-dock-badge{background:color-mix(in srgb,var(--accent) 16%,#eef2f3);color:color-mix(in srgb,var(--accent) 82%,#1c1926)}
+  .dock-sunset .hero-dock-badge{background:color-mix(in srgb,var(--accent) 20%,#fff0f3);color:color-mix(in srgb,var(--accent) 86%,#3a1b2c)}
+  .dock-night .hero-dock-badge{background:rgba(255,255,255,.14);color:#fff;border:1px solid rgba(255,255,255,.14)}
+  .hero-dock-text{display:flex;flex-direction:column;line-height:1.15;min-width:0}
+  .hero-dock-text strong{font-size:12.5px;font-weight:700;font-variant-numeric:tabular-nums;color:inherit}
+  .hero-dock-text span{font-size:10px;opacity:.72;white-space:nowrap;max-width:74px;overflow:hidden;text-overflow:ellipsis}
+  .hero-dock-controls{display:flex;align-items:center;gap:3px;flex-shrink:0;flex-wrap:nowrap}
+  .hero-dock-controls .dock-seg{display:inline-flex;align-items:center;gap:2px;flex-wrap:nowrap;background:none;border:0;padding:0}
+  .hero-dock-controls button{
+    width:32px;height:32px;padding:0;border-radius:50%;border:0;
+    background:transparent;color:inherit;opacity:.68;
+    display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;
+  }
+  .hero-dock-controls button:hover{opacity:1;background:rgba(128,128,150,.14)}
+  .dock-day .hero-dock-controls button.dock-on{opacity:1;background:color-mix(in srgb,var(--accent) 20%,#fff);color:color-mix(in srgb,var(--accent) 88%,#1c1926);box-shadow:0 2px 8px color-mix(in srgb,var(--accent) 22%,transparent)}
+  .dock-sunset .hero-dock-controls button.dock-on{opacity:1;background:color-mix(in srgb,var(--accent) 26%,#fff);color:color-mix(in srgb,var(--accent) 92%,#321426);box-shadow:0 2px 8px color-mix(in srgb,var(--accent) 24%,transparent)}
+  .dock-night .hero-dock-controls button.dock-on{opacity:1;background:rgba(255,255,255,.22);color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.24)}
+  .dock-day .hero-dock-controls button.dock-scene-btn{opacity:.88;background:rgba(15,23,42,.06);border:1px solid rgba(15,23,42,.08)}
+  .dock-sunset .hero-dock-controls button.dock-scene-btn{opacity:.9;background:rgba(92,32,58,.08);border:1px solid rgba(92,32,58,.1)}
+  .dock-night .hero-dock-controls button.dock-scene-btn{opacity:.92;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.18)}
   .landing-hero{min-height:310px;height:auto}
   .landing-hero #sky{padding:24px 18px}
   .landing-hero h1{font-size:34px;white-space:normal}
@@ -690,10 +712,10 @@ th:first-child,td:first-child{text-align:left}
 }
 
 @media(max-width:400px){
+  .hero-dock,body.view-today .hero-dock{width:calc(100% - 16px);margin:-23px auto 0;min-height:46px;padding:5px 6px;gap:6px}
+  .hero-dock-badge{width:32px;height:32px}
   .hero-dock-text span{display:none}
-  .hero-dock{padding:6px 7px;gap:4px}
-  .hero-dock-controls button{width:27px;height:27px}
-  .hero-dock-controls button.dock-scene-btn{width:29px;height:29px}
+  .hero-dock-controls button{width:29px;height:29px}
   .landing-hero #sky{padding:20px 16px}
   .landing-hero h1{font-size:30px}
 }

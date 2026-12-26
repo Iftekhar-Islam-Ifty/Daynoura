@@ -538,6 +538,7 @@ function render() {
   const isPublic = PUBLIC_VIEWS.has(view);
   document.body.classList.toggle('public-mode', isPublic);
   document.body.classList.toggle('rail-collapsed', !isPublic && railCollapsed);
+  document.body.classList.toggle('view-today', !isPublic && view === 'Today');
 
   if (isPublic) {
     $('side').innerHTML = '';
@@ -2520,46 +2521,52 @@ function hero() {
   const lightTitles = ['Automatic light', 'Day', 'Sunset', 'Night'];
   const streakCount = streakDays();
   const xpCount = xp(date);
+  const hour = new Date().getHours();
+  const effectiveLight = db.light || (hour < 6 || hour >= 19 ? 3 : hour >= 16 ? 2 : 1);
+  const dockTone = effectiveLight === 3 || db.dark ? 'dock-night' : effectiveLight === 2 ? 'dock-sunset' : 'dock-day';
 
-  return `<section>
-    <canvas id="art"></canvas>
-    <div id="sky">
-      <div class="hero-top">
-        <div class="hero-copy">
-          <h1>${greeting()}</h1>
-          <p class="hero-sub">${esc(fmt(date))} · ${doneCount} of ${totalCount} ${esc(meta.unit)}</p>
-          <div class="hero-tasks mobilehide">${taskSummary()}</div>
-        </div>
-        <div class="hero-stats">
-          <button type="button" class="hero-stat-btn" onclick="go('Weekly review')" title="Current day streak">${navIcon('Flame', 14)}<span id="heroStreak">${streakCount} d</span></button>
-          <button type="button" class="hero-stat-btn" onclick="go('Orchard')" title="Today's XP">${navIcon('Sparkle', 14)}<span id="heroXp">${xpCount} XP</span></button>
+  return `<div class="hero-wrap">
+    <section>
+      <canvas id="art"></canvas>
+      <div id="sky">
+        <div class="hero-top">
+          <div class="hero-copy">
+            <h1>${greeting()}</h1>
+            <p class="hero-sub">${esc(fmt(date))} · ${doneCount} of ${totalCount} ${esc(meta.unit)}</p>
+            <div class="hero-tasks mobilehide">${taskSummary()}</div>
+          </div>
+          <div class="hero-stats">
+            <button type="button" class="hero-menu-btn" onclick="toggleDrawer()" aria-label="Open menu" title="Menu">${navIcon('More', 17)}</button>
+            <button type="button" class="hero-stat-btn" onclick="go('Weekly review')" title="Current day streak">${navIcon('Flame', 14)}<span id="heroStreak">${streakCount} d</span></button>
+            <button type="button" class="hero-stat-btn" onclick="go('Orchard')" title="Today's XP">${navIcon('Sparkle', 14)}<span id="heroXp">${xpCount} XP</span></button>
+          </div>
         </div>
       </div>
-      <div class="hero-dock">
-        <div class="hero-dock-progress">
-          <span class="hero-dock-badge">${navIcon(meta.icon, 17)}</span>
-          <div class="hero-dock-text">
-            <strong>${doneCount}/${totalCount}</strong>
-            <span>${esc(meta.unit)}</span>
-          </div>
+      <div hidden id="hint"></div>
+    </section>
+    <div class="hero-dock ${dockTone}">
+      <div class="hero-dock-progress">
+        <span class="hero-dock-badge">${navIcon(meta.icon, 16)}</span>
+        <div class="hero-dock-text">
+          <strong>${doneCount}/${totalCount}</strong>
+          <span>${esc(meta.unit)}</span>
         </div>
-        <div class="hero-dock-controls">
-          <div class="dock-seg" role="group" aria-label="Time of day">
-            ${lightIcons
-              .map(
-                (ico, i) =>
-                  `<button type="button" class="${db.light === i ? 'dock-on' : ''}" onclick="setLight(${i})" title="${lightTitles[i]}" aria-label="${lightTitles[i]}">${navIcon(ico, 16)}</button>`
-              )
-              .join('')}
-          </div>
-          <button type="button" class="dock-scene-btn" onclick="openScenePicker()" title="Change landscape & appearance" aria-label="Change landscape and appearance">
-            ${navIcon('Palette', 16)}<span class="dock-scene-label">Scenes</span>
-          </button>
+      </div>
+      <div class="hero-dock-controls">
+        <div class="dock-seg" role="group" aria-label="Time of day">
+          ${lightIcons
+            .map(
+              (ico, i) =>
+                `<button type="button" class="${db.light === i ? 'dock-on' : ''}" onclick="setLight(${i})" title="${lightTitles[i]}" aria-label="${lightTitles[i]}">${navIcon(ico, 15)}</button>`
+            )
+            .join('')}
         </div>
+        <button type="button" class="dock-scene-btn" onclick="openScenePicker()" title="Change landscape & appearance" aria-label="Change landscape and appearance">
+          ${navIcon('Palette', 15)}
+        </button>
       </div>
     </div>
-    <div hidden id="hint"></div>
-  </section>`;
+  </div>`;
 }
 
 function cycleLight() {
@@ -3206,7 +3213,7 @@ function startArt() {
       const on = done(h, curDay);
       const col = colors[i % 8];
       const spacing = (W * (m === 2 ? 0.74 : 0.92)) / cols;
-      const z = Math.min(1, Math.max(0.55, spacing / 38)) * (on && h.id === selected ? (moving ? Math.min(1, (now - start) / 520 + 0.1) : 1) : 1);
+      const z = Math.min(1, Math.max(0.46, spacing / 38)) * (on && h.id === selected ? (moving ? Math.min(1, (now - start) / 520 + 0.1) : 1) : 1);
       dots.push([x, y, h]);
       if ((m === 0 || m === 1) && i % cols) {
         const [a, b] = dots[i - 1];

@@ -2009,18 +2009,48 @@ function printNote() {
   $('side').style.display = '';
 }
 
+function energyMeta(v) {
+  if (v < 30) return { label: 'Low', tier: 'low', icon: 'Moon', color: '#8e95d8' };
+  if (v < 65) return { label: 'Steady', tier: 'steady', icon: 'Sun', color: '#efb84b' };
+  return { label: 'Energized', tier: 'high', icon: 'Flame', color: '#f27f44' };
+}
+
 function energyLabel(v) {
-  if (v < 30) return 'Low';
-  if (v < 65) return 'Steady';
-  return 'Energized';
+  return energyMeta(v).label;
+}
+
+function pulseClass(el, cls) {
+  if (!el) return;
+  el.classList.remove(cls);
+  void el.offsetWidth;
+  el.classList.add(cls);
 }
 
 function updateEnergy(v) {
   const n = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+  const meta = energyMeta(n);
   day.energy = n;
   save();
-  const el = $('energyLbl');
-  if (el) el.textContent = `${energyLabel(n)} · ${n}%`;
+
+  const card = $('moodCard');
+  const prevTier = card ? card.dataset.energyTier : '';
+  if (card) {
+    card.dataset.energyTier = meta.tier;
+    card.style.setProperty('--energy', String(n));
+    card.style.setProperty('--energy-pct', `${n}%`);
+    card.style.setProperty('--energy-color', meta.color);
+  }
+
+  const lbl = $('energyLbl');
+  if (lbl) lbl.textContent = `${meta.label} · ${n}%`;
+
+  const spark = $('energySpark');
+  if (spark && prevTier !== meta.tier) {
+    spark.innerHTML = navIcon(meta.icon, 13);
+    pulseClass(spark, 'energy-pop');
+    const activeMood = card ? card.querySelector('.mood-btn.mood-active') : null;
+    pulseClass(activeMood, 'mood-spark');
+  }
 }
 
 function updateGoodThing(idx, val) {
@@ -2033,20 +2063,26 @@ function updateGoodThing(idx, val) {
 
 function mood() {
   const moodNames = ['Rough', 'Low', 'Okay', 'Good', 'Great'];
-  const moodSub = day.mood != null ? `Feeling ${moodNames[day.mood].toLowerCase()}` : 'Saves as you type';
-  const eVal = Number(day.energy ?? 60);
+  const moodSub = day.mood != null ? `Feeling ${moodNames[day.mood].toLowerCase()}` : 'Pick a mood & energy';
+  const eVal = Math.max(0, Math.min(100, Math.round(Number(day.energy ?? 60))));
+  const meta = energyMeta(eVal);
   const gLines = String(day.grateful || '').split('\n');
-  return `<article>
+  const moodTones = ['#b8b3c7', '#b7a4e6', '#e6cf93', '#f4c66a', '#f79f3f'];
+  return `<article id="moodCard" class="mood-card" data-energy-tier="${meta.tier}" style="--energy:${eVal};--energy-pct:${eVal}%;--energy-color:${meta.color}">
     ${title('How do you feel?', `<small>${esc(moodSub)}</small>`)}
     <div class="mood-row" role="radiogroup" aria-label="Mood">${moodNames
       .map(
         (s, i) =>
-          `<button type="button" role="radio" aria-checked="${day.mood === i}" class="mood-btn ${day.mood === i ? 'mood-active' : ''}" onclick="setMood(${i})">${moodFaceSvg(i)}<span>${esc(s)}</span></button>`
+          `<button type="button" role="radio" data-mood="${i}" style="--mood-tone:${moodTones[i]}" aria-checked="${day.mood === i}" class="mood-btn ${day.mood === i ? 'mood-active' : ''}" onclick="setMood(${i})"><span class="mood-face-wrap">${moodFaceSvg(i)}</span><span>${esc(s)}</span></button>`
       )
       .join('')}</div>
     <div class="energy-box">
-      <div class="energy-head"><span class="dim">How's your energy?</span><strong id="energyLbl">${energyLabel(eVal)} · ${eVal}%</strong></div>
-      <input aria-label="Energy level" type="range" min="0" max="100" value="${eVal}" oninput="updateEnergy(+value)">
+      <div class="energy-head">
+        <span class="energy-title"><span id="energySpark" class="energy-spark" aria-hidden="true">${navIcon(meta.icon, 13)}</span><span class="dim">How's your energy?</span></span>
+        <strong id="energyLbl">${meta.label} · ${eVal}%</strong>
+      </div>
+      <input class="energy-slider" aria-label="Energy level" type="range" min="0" max="100" value="${eVal}" oninput="updateEnergy(+value)">
+      <div class="energy-scale" aria-hidden="true"><span>Low</span><span>Steady</span><span>Energized</span></div>
     </div>
     <small style="font-weight:600">Three good things</small>
     <div class="good-things">${[0, 1, 2]
@@ -2058,9 +2094,41 @@ function mood() {
   </article>`;
 }
 
+function triggerMoodBurst(btnEl, moodIndex) {
+  if (!btnEl) return;
+  const wrap = btnEl.querySelector('.mood-face-wrap') || btnEl;
+  wrap.querySelectorAll('.mood-burst').forEach((el) => el.remove());
+
+  const count = moodIndex === 4 ? 10 : moodIndex === 3 ? 7 : moodIndex === 2 ? 4 : 0;
+  const burst = document.createElement('span');
+  burst.className = 'mood-burst';
+  burst.setAttribute('aria-hidden', 'true');
+
+  const ring = document.createElement('i');
+  ring.className = 'mood-ring';
+  burst.appendChild(ring);
+
+  for (let k = 0; k < count; k++) {
+    const dot = document.createElement('i');
+    dot.className = `mood-particle ${k % 2 === 0 && moodIndex >= 3 ? 'is-star' : ''}`;
+    const angle = (360 / count) * k - 90;
+    const dist = moodIndex === 4 ? 26 + (k % 2) * 5 : moodIndex === 3 ? 22 + (k % 2) * 4 : 19;
+    dot.style.setProperty('--ang', `${angle}deg`);
+    dot.style.setProperty('--dist', `${dist}px`);
+    dot.style.setProperty('--delay', `${(k % 3) * 75}ms`);
+    burst.appendChild(dot);
+  }
+
+  wrap.appendChild(burst);
+  pulseClass(btnEl, 'mood-spark');
+  setTimeout(() => burst.remove(), 1650);
+}
+
 function setMood(i) {
   day.mood = i;
   commit();
+  const activeMood = $('moodCard')?.querySelector(`.mood-btn[data-mood="${i}"]`);
+  triggerMoodBurst(activeMood, i);
 }
 
 function balance() {

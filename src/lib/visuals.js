@@ -134,17 +134,28 @@ export function scenePreviewSvg(index) {
 export function moodFaceSvg(index) {
   const palette = ['#b8b3c7', '#c4b8e8', '#e6cf93', '#f4c66a', '#f7b249'];
   const mouths = [
-    '<path d="M14 27 Q20 21 26 27" stroke="#362c3d" stroke-width="2.2" fill="none" stroke-linecap="round"/>',
-    '<path d="M15 26 Q20 23 25 26" stroke="#362c3d" stroke-width="2.2" fill="none" stroke-linecap="round"/>',
+    '<path d="M14 27.5 Q20 21 26 27.5" stroke="#362c3d" stroke-width="2.2" fill="none" stroke-linecap="round"/>',
+    '<path d="M15 26.2 Q20 23 25 26.2" stroke="#362c3d" stroke-width="2.2" fill="none" stroke-linecap="round"/>',
     '<line x1="15" y1="25" x2="25" y2="25" stroke="#362c3d" stroke-width="2.2" stroke-linecap="round"/>',
-    '<path d="M14 23 Q20 29 26 23" stroke="#362c3d" stroke-width="2.2" fill="none" stroke-linecap="round"/>',
-    '<path d="M13 22 Q20 31 27 22 Z" fill="#362c3d"/>',
+    '<path d="M14 23 Q20 29.5 26 23" stroke="#362c3d" stroke-width="2.2" fill="none" stroke-linecap="round"/>',
+    '<path d="M12.5 21.5 Q20 31.5 27.5 21.5 Z" fill="#362c3d"/><path d="M16.5 26.4 Q20 29 23.5 26.4 Q20 24.4 16.5 26.4 Z" fill="#f0828f"/>',
   ];
+  const extras = [
+    '<path d="M11.5 13 L15.5 14.5M28.5 13 L24.5 14.5" stroke="#362c3d" stroke-width="1.6" stroke-linecap="round" opacity=".6"/><path class="mood-tear" d="M27.5 19.5 Q29.5 22.8 27.5 24 Q25.5 22.8 27.5 19.5Z" fill="#7fa8e8" opacity=".78"/>',
+    '<path d="M12 13.5 Q14 12.2 16 13.2M24 13.2 Q26 12.2 28 13.5" stroke="#362c3d" stroke-width="1.4" fill="none" stroke-linecap="round" opacity=".42"/>',
+    '',
+    '<circle class="mood-cheek" cx="10.5" cy="21" r="2.8" fill="#f29aa0" opacity=".42"/><circle class="mood-cheek" cx="29.5" cy="21" r="2.8" fill="#f29aa0" opacity=".42"/>',
+    '<circle class="mood-cheek" cx="9.8" cy="21.5" r="3.2" fill="#f0848c" opacity=".52"/><circle class="mood-cheek" cx="30.2" cy="21.5" r="3.2" fill="#f0848c" opacity=".52"/>',
+  ];
+  const eyes =
+    index === 4
+      ? '<path d="M11.5 16.8 Q14 13.8 16.5 16.8" stroke="#362c3d" stroke-width="2.2" fill="none" stroke-linecap="round"/><path d="M23.5 16.8 Q26 13.8 28.5 16.8" stroke="#362c3d" stroke-width="2.2" fill="none" stroke-linecap="round"/>'
+      : '<circle cx="14" cy="16" r="2" fill="#362c3d"/><circle cx="26" cy="16" r="2" fill="#362c3d"/>';
   const color = palette[index] || palette[2];
   return `<svg viewBox="0 0 40 40" class="mood-svg" aria-hidden="true">
     <circle cx="20" cy="20" r="18" fill="${color}"/>
-    <circle cx="14" cy="16" r="2" fill="#362c3d"/>
-    <circle cx="26" cy="16" r="2" fill="#362c3d"/>
+    ${extras[index] || ''}
+    <g class="mood-eyes">${eyes}</g>
     ${mouths[index] || mouths[2]}
   </svg>`;
 }

@@ -2835,12 +2835,8 @@ function startArt() {
 
   const isPublicHero = PUBLIC_VIEWS.has(view);
   const scale = H / 310;
-  const visW = w / scale;
-  const isCompact = visW < 540;
-  // On narrow/portrait viewports, frame a centered minimum-width scene so houses,
-  // hills, trees, sun, and ponds keep balanced proportions instead of crushing together.
-  const W = visW < 540 ? 540 : visW;
-  const dx = (visW - W) / 2;
+  const W = w / scale;
+  const isCompact = w < 640;
   const dpr = Math.min(devicePixelRatio || 1, 2);
   const bw = Math.round(w * dpr);
   const bh = Math.round(H * dpr);
@@ -2870,7 +2866,7 @@ function startArt() {
   bg.height = bh;
   el.width = bw;
   el.height = bh;
-  bg.getContext('2d').setTransform(scale * dpr, 0, 0, scale * dpr, dx * scale * dpr, 0);
+  bg.getContext('2d').setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
   el.getContext('2d').setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
 
   function circle(x, y, a, col, b = a, rot = 0) {
@@ -2964,7 +2960,7 @@ function startArt() {
     });
   }
   function pet(x, y, t) {
-    at(x, y, visW < 540 ? 0.68 : 1, () => {
+    at(x, y, W < 540 ? 0.68 : 1, () => {
       const f = db.pet;
       const col = ['#faf1eb', '#81ca85', '#efb073'][f];
       circle(0, 3, 53, '#38553a66', 9);
@@ -3134,11 +3130,8 @@ function startArt() {
     last = now;
     const t = moving ? now / 1000 + 1 : 3;
     c.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
-    c.drawImage(bg, 0, 0, visW, 310);
+    c.drawImage(bg, 0, 0, W, 310);
 
-    // Draw animated scene props in the centered scene coordinate space
-    c.save();
-    c.translate(dx, 0);
     if (m === 0) {
       for (const [x, y, z] of snow) circle((x + W + sin(y + t * 0.7) * 8) % W, (y + t * z * 10) % 310, z, '#ffffffac');
       const a = W * 0.773;
@@ -3191,39 +3184,29 @@ function startArt() {
         c.stroke();
       }
     }
-    c.restore();
 
     if (m === 2) {
-      // Keep the meadow companion visible inside the frame and above the frosted dock
-      const petX = isPublicHero ? visW * 0.88 : visW * (isCompact ? 0.86 : 0.88);
-      const petY = isPublicHero ? 266 : isCompact ? 236 : 244;
-      pet(petX, petY, t);
+      pet(W * 0.88, isPublicHero ? 266 : isCompact ? 236 : 244, t);
     }
 
     if (isPublicHero) return;
 
-    // Position interactive habit dots in the visible safe band between greeting and bottom dock
+    // Always render interactive habit lights/stars/flowers/pearls/lotuses in ONE single row
+    // matching the desktop layout from left to right.
     dots = [];
-    const maxCols = Math.max(isCompact ? 4 : 5, Math.floor(visW / (isCompact ? 54 : 42)));
-    const rows = Math.max(1, Math.ceil(hs.length / maxCols));
-    const cols = Math.max(1, Math.ceil(hs.length / rows));
+    const cols = Math.max(1, hs.length);
     hs.forEach((h, i) => {
-      const row = Math.floor(i / cols);
-      const u = ((i % cols) + 0.5) / Math.min(cols, hs.length - row * cols);
-      const x = visW * (0.08 + u * (m === 2 ? (isCompact ? 0.66 : 0.72) : 0.84));
-      let y;
-      if (isCompact) {
-        const topY = m === 2 ? 228 : 136;
-        const rowStep = m === 2 ? -28 : Math.min(34, 72 / rows);
-        y = topY + row * rowStep + (m === 0 ? 18 * sin(u * pi) : sin(i * 3.8 + t * 0.65) * 9);
-        y = Math.max(114, Math.min(234, y));
-      } else {
-        y = (m === 2 ? 242 : m === 0 ? 142 : 164) + row * Math.min(34, 76 / rows) + (m === 0 ? 22 * sin(u * pi) : sin(i * 3.8 + t * 0.65) * 12);
-        if (m === 2) y -= row * 28;
-      }
+      const u = (i + 0.5) / cols;
+      const x = W * (0.04 + u * (m === 2 ? 0.74 : 0.92));
+      const y = m === 2
+        ? (isCompact ? 222 : 240)
+        : m === 0
+          ? 146 + (isCompact ? 18 : 22) * sin(u * pi)
+          : 164 + sin(i * 3.8 + t * 0.65) * (isCompact ? 9 : 12);
       const on = done(h, curDay);
       const col = colors[i % 8];
-      const z = Math.min(1, visW / cols / (isCompact ? 52 : 42)) * (on && h.id === selected ? (moving ? Math.min(1, (now - start) / 520 + 0.1) : 1) : 1);
+      const spacing = (W * (m === 2 ? 0.74 : 0.92)) / cols;
+      const z = Math.min(1, Math.max(0.55, spacing / 38)) * (on && h.id === selected ? (moving ? Math.min(1, (now - start) / 520 + 0.1) : 1) : 1);
       dots.push([x, y, h]);
       if ((m === 0 || m === 1) && i % cols) {
         const [a, b] = dots[i - 1];

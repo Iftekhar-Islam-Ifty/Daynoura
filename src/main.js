@@ -1810,13 +1810,14 @@ function resolveHabitAction(h) {
       const mins = Math.max(1, Math.min(120, Math.round(Number(saved.mins) || 10)));
       return { mode: 'timer', mins, label: `Start ${mins}m timer` };
     }
-    if (saved.mode === 'link' && ['water', 'sleep', 'journal', 'library', 'breathe'].includes(saved.target)) {
+    if (saved.mode === 'link' && ['water', 'sleep', 'journal', 'library', 'breathe', 'medicine'].includes(saved.target)) {
       const labels = {
         water: 'Open Water glass',
         sleep: 'Open Sleep tracker',
         journal: 'Open Journal',
         library: 'Open Library',
         breathe: 'Open Breathe',
+        medicine: 'Open Medicine',
       };
       return { mode: 'link', target: saved.target, label: labels[saved.target] };
     }
@@ -1836,6 +1837,9 @@ function resolveHabitAction(h) {
   }
   if (/\bmeditat|\bbreath/i.test(nm)) {
     return { mode: 'link', target: 'breathe', label: 'Open Breathe' };
+  }
+  if (/\bmed(icine|s)?\b|\bpills?\b|\bcapsules?\b|\btablets?\b|\bvitamins?\b|\blotion\b|\bsyrup\b|\bdrops?\b|\binhaler\b/i.test(nm)) {
+    return { mode: 'link', target: 'medicine', label: 'Open Medicine' };
   }
   const minMatch = nm.match(/\b(\d{1,3})\s*(min|mins|minute|minutes|m)\b/i);
   if (minMatch) {
@@ -1887,6 +1891,14 @@ function openHabitLink(target, rawId = '') {
     focusSectionEl('.sleep');
     return;
   }
+  if (target === 'medicine') {
+    if (view !== 'Today') {
+      go('Medicine', safeK);
+      return;
+    }
+    focusSectionEl('#medicineCard');
+    return;
+  }
   if (rawId) flip(rawId);
 }
 
@@ -1928,6 +1940,7 @@ function habitEdit(rawId = '') {
               ['journal', 'Journal'],
               ['library', 'Library / Reading'],
               ['breathe', 'Breathe flower'],
+              ['medicine', 'Medicine'],
             ]
               .map(([val, lbl]) => `<option value="${val}" ${curTarget === val ? 'selected' : ''}>${lbl}</option>`)
               .join('')}
@@ -1939,7 +1952,7 @@ function habitEdit(rawId = '') {
       const cleanName = String(a.name || '').trim().slice(0, 45);
       if (!cleanName) return;
       const mode = ['check', 'timer', 'link'].includes(a.actionMode) ? a.actionMode : 'check';
-      const target = ['water', 'sleep', 'journal', 'library', 'breathe'].includes(a.actionTarget) ? a.actionTarget : 'water';
+      const target = ['water', 'sleep', 'journal', 'library', 'breathe', 'medicine'].includes(a.actionTarget) ? a.actionTarget : 'water';
       const syncedType = mode === 'link' && ['water', 'sleep', 'journal'].includes(target) ? target : '';
       let habitObj = h;
       if (habitObj) {
@@ -2118,6 +2131,12 @@ function habits() {
       return reading ? `Page ${reading.value} of ${reading.target}` : 'Open library';
     }
     if (act.mode === 'link' && act.target === 'breathe') return 'Open breathe';
+    if (act.mode === 'link' && act.target === 'medicine') {
+      const meds = medicineItems().filter((x) => evaluateMedSchedule(x, date).scheduled);
+      if (!meds.length) return 'Open medicine';
+      const taken = meds.filter((x) => evaluateMedState(x, date) === 'happy').length;
+      return `${taken} / ${meds.length} taken`;
+    }
     if (act.mode === 'timer') return `${act.mins} min focus`;
     return 'Not yet';
   };

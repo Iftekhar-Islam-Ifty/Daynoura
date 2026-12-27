@@ -401,7 +401,7 @@ const dawnLoaderHtml = (label = '') => `
     </div>
     ${label ? `<div class="dawn-loader-label">${esc(label)}</div>` : ''}
   </div>`;
-const dawnBtnSpinner = '<span class="dawn-btn-spinner" aria-hidden="true"></span>';
+const dawnBtnSpinner = `<svg class="dawn-btn-spinner" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${dawnSparkPath}"/></svg>`;
 
 let splashDismissed = false;
 function dismissSplash() {
@@ -415,15 +415,17 @@ function dismissSplash() {
   const reduced =
     typeof matchMedia === 'function' &&
     matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const mode = window.__daynouraSplashMode === 'spark' ? 'spark' : 'full';
   const started = Number(window.__daynouraSplashStart || 0);
   const elapsed = started ? performance.now() - started : 9999;
-  const minShow = reduced || db?.motion === false ? 0 : 950;
+  const minShow = reduced || db?.motion === false ? 0 : mode === 'spark' ? 1600 : 2500;
+  const fadeMs = reduced ? 20 : mode === 'spark' ? 740 : 880;
   const wait = Math.max(0, minShow - elapsed);
   setTimeout(() => {
     el.classList.add('is-leaving');
     setTimeout(() => {
       if (el.parentNode) el.parentNode.removeChild(el);
-    }, reduced ? 20 : 420);
+    }, fadeMs);
   }, wait);
 }
 
@@ -1193,7 +1195,7 @@ async function handleAuthenticatedSession(session) {
   let remoteSettings = null;
 
   if (splashDismissed && $('page')) {
-    $('page').innerHTML = dawnLoaderHtml('Loading your day…');
+    $('page').innerHTML = dawnLoaderHtml();
   }
 
   try {
@@ -5189,7 +5191,7 @@ window.addEventListener('offline', () => {
 // Bootstrap
 // ============================================================================
 async function bootstrap() {
-  const splashFailsafe = setTimeout(dismissSplash, 3500);
+  const splashFailsafe = setTimeout(dismissSplash, 5500);
   try {
     syncOfflineBar();
     const dismissBtn = $('remindDismiss');

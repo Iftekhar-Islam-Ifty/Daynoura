@@ -179,7 +179,7 @@ function markThemeChosen(userId = null) {
 const groups = {
   Planner: ['Today', 'Index', 'Year', 'Month', 'Week', 'Daily plan', 'Important dates'],
   Growth: ['Habits', 'Dreams', 'Goals', 'Projects', 'Weekly review'],
-  Life: ['Meals', 'Groceries', 'Self care', 'Medicine', 'Workouts', 'Journal', 'Notebook', 'Library', 'Sleep', 'Orchard', 'Breathe'],
+  Life: ['Self care', 'Medicine', 'Workouts', 'Journal', 'Notebook', 'Library', 'Sleep', 'Orchard', 'Breathe'],
   Settings: ['Customize', 'Account', 'Backup'],
 };
 const symbols = '⌂ ✧ ◫ ▦ ▤ ◷ ♢ ✿ ☆ ◎ ▱ ▥ ♨ ◇ ♡ ↗ ✎ ▧ ▥ ♧ ◌ ⚙ ☻ ⇩'.split(' ');
@@ -1624,9 +1624,7 @@ function quick() {
         'Projects',
         'Library',
         'Notebook',
-        'Meals',
         'Workouts',
-        'Groceries',
         'Self care',
         'Important dates',
       ]
@@ -3574,7 +3572,7 @@ function calendar(k) {
 
 function schedule(k) {
   return db.items
-    .filter((x) => ['Tasks', 'Events', 'Important dates', 'Meals', 'Workouts'].includes(x.kind) && x.date === k)
+    .filter((x) => ['Tasks', 'Events', 'Important dates', 'Workouts'].includes(x.kind) && x.date === k)
     .sort((a, b) => a.time.localeCompare(b.time));
 }
 
@@ -3990,8 +3988,7 @@ function pages() {
             orchard() +
             breathe() +
             card('Self care', items('Self care').filter((x) => !isMedicineItem(x))) +
-            journal() +
-            card('Meals', onDate('Meals'))
+            journal()
         )
       );
     case 'Medicine':
@@ -4021,7 +4018,7 @@ function pages() {
         grid(week(date).map((k) => card('Tasks', schedule(k), btn(esc(fmt(k, { weekday: 'short', day: 'numeric' })), `go('Daily plan','${k}')`, 'plain'), k)).join(''))
       );
     case 'Daily plan':
-      return weekstrip() + grid(timeline() + taskCard() + carry() + eventCard() + card('Meals', onDate('Meals')) + card('Workouts', onDate('Workouts')) + fullTasks());
+      return weekstrip() + grid(timeline() + taskCard() + carry() + eventCard() + card('Workouts', onDate('Workouts')) + fullTasks());
     case 'Habits':
       return weekstrip() + tracker() + grid(habits() + summary());
     case 'Weekly review':
@@ -4046,7 +4043,6 @@ function pages() {
         <div class="flex">${btn('Download backup', 'backup()', 'primary')}${currentUser ? btn('Export cloud account', 'doAccountExport()') : ''}</div>
         <label>Restore a Daynoura or Glow JSON backup, including the earlier demo<input type="file" accept=".json" onchange="restore(files[0])"></label>
       </article>`;
-    case 'Meals':
     case 'Workouts':
       return weekstrip() + card(view, onDate(view));
     case 'Self care':

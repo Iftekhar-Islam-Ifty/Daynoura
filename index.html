@@ -46,9 +46,131 @@
       }
     }
   </script>
+  <style id="splash-critical">
+    #appSplash{
+      position:fixed;inset:0;z-index:9999;
+      display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
+      background:linear-gradient(155deg,#fbf6f0 0%,#efe0d0 58%,#e4cdb6 100%);
+      color:#3f2a1f;
+      font-family:'Fraunces',Georgia,'Times New Roman',serif;
+      opacity:1;transform:scale(1);
+      transition:opacity .38s cubic-bezier(.16,1,.3,1),transform .38s cubic-bezier(.16,1,.3,1);
+      will-change:opacity,transform;
+    }
+    #appSplash.is-leaving{opacity:0;transform:scale(1.035);pointer-events:none}
+    .splash-mark{
+      width:116px;height:116px;border-radius:28px;overflow:hidden;
+      box-shadow:0 18px 46px rgba(95,62,44,.16),0 2px 8px rgba(95,62,44,.08);
+      transform-origin:center;
+      animation:splashFrame .52s cubic-bezier(.16,1,.3,1) both;
+      will-change:transform,opacity;
+    }
+    .splash-mark svg{display:block;width:100%;height:100%}
+    .splash-glow{transform-box:fill-box;transform-origin:center;animation:splashGlow .78s cubic-bezier(.16,1,.3,1) .06s both}
+    .splash-ring{transform-box:fill-box;transform-origin:center;animation:splashRing .74s cubic-bezier(.16,1,.3,1) .12s both}
+    .splash-spark{transform-box:fill-box;transform-origin:center;animation:splashSparkRise .82s cubic-bezier(.16,1,.3,1) .14s both,splashSparkPulse 2.4s ease-in-out 1s infinite}
+    .splash-motes{transform-box:fill-box;transform-origin:center;animation:splashMotes .7s ease-out .34s both}
+    .splash-hills{transform-box:fill-box;transform-origin:center bottom;animation:splashHills .62s cubic-bezier(.16,1,.3,1) .04s both}
+    .splash-copy{text-align:center;animation:splashFadeUp .58s cubic-bezier(.16,1,.3,1) .3s both}
+    .splash-title{margin:0;font-size:30px;font-weight:500;letter-spacing:-.02em;color:#3d261a;line-height:1.1}
+    .splash-sub{margin:6px 0 0;font:italic 14px/1.35 'Fraunces',Georgia,serif;color:#7a5844;letter-spacing:.005em}
+    .splash-loader{
+      position:relative;width:30px;height:30px;margin-top:4px;
+      display:grid;place-items:center;
+      animation:splashFadeUp .48s cubic-bezier(.16,1,.3,1) .42s both;
+    }
+    .splash-loader::before{
+      content:"";position:absolute;inset:0;border-radius:50%;
+      border:2px solid rgba(183,129,98,.2);
+      border-top-color:#a36846;
+      animation:dawnSpin 1.1s linear infinite;
+    }
+    .splash-loader-spark{
+      width:10px;height:10px;display:block;
+      animation:dawnPulse 1.5s ease-in-out infinite;
+    }
+    @keyframes splashFrame{from{opacity:0;transform:scale(.84) translateY(10px)}to{opacity:1;transform:scale(1) translateY(0)}}
+    @keyframes splashGlow{from{opacity:0;transform:scale(.6)}to{opacity:1;transform:scale(1)}}
+    @keyframes splashRing{from{opacity:0;transform:scale(.76)}to{opacity:1;transform:scale(1)}}
+    @keyframes splashSparkRise{0%{opacity:0;transform:translateY(22px) scale(.62) rotate(-14deg)}72%{opacity:1;transform:translateY(-2px) scale(1.04) rotate(2deg)}100%{opacity:1;transform:translateY(0) scale(1) rotate(0)}}
+    @keyframes splashSparkPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.045)}}
+    @keyframes splashMotes{from{opacity:0;transform:scale(.86)}to{opacity:1;transform:scale(1)}}
+    @keyframes splashHills{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:translateY(0)}}
+    @keyframes splashFadeUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+    @keyframes dawnSpin{to{transform:rotate(360deg)}}
+    @keyframes dawnPulse{0%,100%{transform:scale(.88);opacity:.78}50%{transform:scale(1.16);opacity:1}}
+    @media(prefers-reduced-motion:reduce){
+      #appSplash,.splash-mark,.splash-glow,.splash-ring,.splash-spark,.splash-motes,.splash-hills,.splash-copy,.splash-loader,.splash-loader::before,.splash-loader-spark{animation:none!important;transition:none!important}
+    }
+  </style>
+  <script>window.__daynouraSplashStart = performance.now();</script>
 </head>
 <body>
+  <div id="appSplash" role="presentation" aria-hidden="true">
+    <div class="splash-mark">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+        <defs>
+          <linearGradient id="spDawnSky" x1="0" y1="0" x2="0.85" y2="1">
+            <stop offset="0%" stop-color="#fbf6f0"/>
+            <stop offset="52%" stop-color="#efe0d0"/>
+            <stop offset="100%" stop-color="#dfc3a9"/>
+          </linearGradient>
+          <radialGradient id="spDawnGlow" cx="50%" cy="40%" r="44%">
+            <stop offset="0%" stop-color="#fffdf9" stop-opacity="0.98"/>
+            <stop offset="48%" stop-color="#fae9d4" stop-opacity="0.68"/>
+            <stop offset="100%" stop-color="#e8cbb0" stop-opacity="0"/>
+          </radialGradient>
+          <linearGradient id="spDawnSpark" x1="0.2" y1="0" x2="0.85" y2="1">
+            <stop offset="0%" stop-color="#d89b6e"/>
+            <stop offset="55%" stop-color="#b0724e"/>
+            <stop offset="100%" stop-color="#7d492f"/>
+          </linearGradient>
+          <linearGradient id="spHillBack" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#cfa88a"/>
+            <stop offset="100%" stop-color="#b38466"/>
+          </linearGradient>
+          <linearGradient id="spHillMid" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#9e6e52"/>
+            <stop offset="100%" stop-color="#795039"/>
+          </linearGradient>
+          <linearGradient id="spHillFront" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#6e4733"/>
+            <stop offset="100%" stop-color="#4d3123"/>
+          </linearGradient>
+        </defs>
+        <rect width="512" height="512" fill="url(#spDawnSky)"/>
+        <circle class="splash-glow" cx="256" cy="204" r="198" fill="url(#spDawnGlow)"/>
+        <circle class="splash-ring" cx="256" cy="204" r="122" fill="none" stroke="#b78162" stroke-width="2.6" stroke-opacity="0.24"/>
+        <g class="splash-motes">
+          <circle cx="144" cy="120" r="6" fill="#c98f66" opacity="0.52"/>
+          <circle cx="372" cy="126" r="5" fill="#b78162" opacity="0.48"/>
+          <circle cx="332" cy="272" r="4" fill="#9a6445" opacity="0.40"/>
+          <circle cx="182" cy="264" r="3.6" fill="#c98f66" opacity="0.38"/>
+        </g>
+        <g class="splash-spark">
+          <path d="M256 96 C264 168 294 196 364 204 C294 212 264 240 256 312 C248 240 218 212 148 204 C218 196 248 168 256 96 Z" fill="url(#spDawnSpark)"/>
+          <path d="M256 156 C260 185 275 200 304 204 C275 208 260 223 256 252 C252 223 237 208 208 204 C237 200 252 185 256 156 Z" fill="#fffaf2" opacity="0.44"/>
+          <circle cx="256" cy="204" r="16.5" fill="#fffcf7"/>
+        </g>
+        <g class="splash-hills">
+          <path d="M0 374 Q128 320 268 358 Q396 390 512 336 L512 512 L0 512 Z" fill="url(#spHillBack)" opacity="0.88"/>
+          <path d="M0 408 Q154 356 302 394 Q418 424 512 380 L512 512 L0 512 Z" fill="url(#spHillMid)" opacity="0.96"/>
+          <path d="M0 446 Q138 402 282 436 Q404 464 512 428 L512 512 L0 512 Z" fill="url(#spHillFront)"/>
+        </g>
+      </svg>
+    </div>
+    <div class="splash-copy">
+      <div class="splash-title">Daynoura</div>
+      <div class="splash-sub">Light for your daily rhythm.</div>
+    </div>
+    <div class="splash-loader" aria-hidden="true">
+      <svg class="splash-loader-spark" viewBox="0 0 24 24" fill="#a36846">
+        <path d="M12 1 C12.9 7.8 16.2 11.1 23 12 C16.2 12.9 12.9 16.2 12 23 C11.1 16.2 7.8 12.9 1 12 C7.8 11.1 11.1 7.8 12 1 Z"/>
+      </svg>
+    </div>
+  </div>
   <noscript>
+    <style>#appSplash{display:none!important}</style>
     <h1>Daynoura</h1>
     <p>Light for your daily rhythm. An offline-first personal planner with animated scenes, habits, water and sleep tracking, journal notes, goals, dreams, and optional private cloud sync.</p>
     <p><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a> · <a href="/delete-account">Delete Account</a></p>

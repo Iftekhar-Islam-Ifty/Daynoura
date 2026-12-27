@@ -67,7 +67,6 @@ import {
   deleteAccountAndData,
   exportAccountData,
   fetchOwnProfile,
-  getAuthCapabilities,
   getCurrentSession,
   reauthenticateWithPassword,
   requestPasswordReset,
@@ -394,6 +393,39 @@ const field = (n, label, v = '', t = 'text', extra = '') =>
   `<label>${label}<input name="${esc(n)}" type="${esc(t)}" value="${esc(v)}" ${extra}></label>`;
 const area = (n, l, v = '', rows = 3) =>
   `<label>${l}<textarea name="${esc(n)}" rows="${rows}">${esc(v)}</textarea></label>`;
+const dawnSparkPath = 'M12 1 C12.9 7.8 16.2 11.1 23 12 C16.2 12.9 12.9 16.2 12 23 C11.1 16.2 7.8 12.9 1 12 C7.8 11.1 11.1 7.8 12 1 Z';
+const dawnLoaderHtml = (label = '') => `
+  <div class="dawn-loader-wrap" role="status" aria-live="polite">
+    <div class="dawn-loader" aria-hidden="true">
+      <svg class="dawn-loader-spark" viewBox="0 0 24 24" fill="currentColor"><path d="${dawnSparkPath}"/></svg>
+    </div>
+    ${label ? `<div class="dawn-loader-label">${esc(label)}</div>` : ''}
+  </div>`;
+const dawnBtnSpinner = '<span class="dawn-btn-spinner" aria-hidden="true"></span>';
+
+let splashDismissed = false;
+function dismissSplash() {
+  if (splashDismissed) return;
+  const el = $('appSplash');
+  if (!el) {
+    splashDismissed = true;
+    return;
+  }
+  splashDismissed = true;
+  const reduced =
+    typeof matchMedia === 'function' &&
+    matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const started = Number(window.__daynouraSplashStart || 0);
+  const elapsed = started ? performance.now() - started : 9999;
+  const minShow = reduced || db?.motion === false ? 0 : 950;
+  const wait = Math.max(0, minShow - elapsed);
+  setTimeout(() => {
+    el.classList.add('is-leaving');
+    setTimeout(() => {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, reduced ? 20 : 420);
+  }, wait);
+}
 
 function popup(name, html, big = false) {
   const m = $('modal');
@@ -822,9 +854,6 @@ function configNoticeBanner() {
   if (supabaseConfigError) {
     return `<div class="notice err">${esc(supabaseConfigError)}</div>`;
   }
-  if (!isSupabaseConfigured) {
-    return `<div class="notice">Cloud sync is optional and not configured yet. Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> in your <code>.env</code> file to enable accounts, or continue offline right now.</div>`;
-  }
   return '';
 }
 
@@ -847,7 +876,7 @@ function landingPage() {
         <div id="sky">
           <h1>Daynoura</h1>
           <p class="hero-slogan">Light for your daily rhythm.</p>
-          <p class="hero-desc">Track habits, water, sleep, journal notes, goals, dreams, and reading offline-first — with optional encrypted-in-transit Supabase cloud sync protected by Row Level Security.</p>
+          <p class="hero-desc">Track habits, water, sleep, medicine, journal notes, goals, dreams, and reading in one calm place.</p>
           <div class="flex landing-actions">
             ${btn('Create free account', "go('Signup')", 'primary')}
             ${btn('Log in', "go('Login')")}
@@ -865,13 +894,13 @@ function landingPage() {
         </article>
         <article>
           <span class="feature-icon">◌</span>
-          <h3>Offline-first always</h3>
-          <p class="dim">Every entry saves immediately to IndexedDB on your device and queues securely for sync whenever you reconnect.</p>
+          <h3>Always ready</h3>
+          <p class="dim">Your entries save on your device and sync when you are signed in.</p>
         </article>
         <article>
           <span class="feature-icon">♡</span>
           <h3>Private by design</h3>
-          <p class="dim">Each user account is isolated with PostgreSQL Row Level Security. Export your JSON or delete all your data anytime.</p>
+          <p class="dim">Your planner stays private to your account. Export or delete your data anytime.</p>
         </article>
       </div>
 
@@ -906,16 +935,13 @@ function loginPage() {
         <form id="loginForm">
           ${field('email', 'Email', authDraftEmail, 'email', 'required autocomplete="email" maxlength="254"')}
           ${field('password', 'Password', '', 'password', 'required autocomplete="current-password"')}
-          <button type="submit" class="primary" style="width:100%" ${authBusy || !isSupabaseConfigured ? 'disabled' : ''}>${authBusy ? 'Signing in…' : 'Log in'}</button>
+          <button type="submit" class="primary" style="width:100%" ${authBusy || !isSupabaseConfigured ? 'disabled' : ''}>${authBusy ? `${dawnBtnSpinner}Signing in…` : 'Log in'}</button>
         </form>
         <div class="row" style="margin-top:14px">
           ${btn('Forgot password?', "navAuth('ForgotPassword')", 'plain mini')}
           ${btn('Create account', "navAuth('Signup')", 'plain mini')}
         </div>
-        <div style="margin-top:14px;border-top:var(--line);padding-top:12px">
-          <small>Coming soon (disabled until email auth is verified): Google login, GitHub login, Passkeys, MFA.</small>
-        </div>
-        <div class="center" style="margin-top:12px">${btn('Use locally without an account', 'enterGuestMode()', 'plain mini')}</div>
+        <div class="center" style="margin-top:14px">${btn('Use without an account', 'enterGuestMode()', 'plain mini')}</div>
       </article>
       <div class="footer-links">
         ${btn('Privacy Policy', 'openPrivacy()', 'plain mini')}
@@ -940,7 +966,7 @@ function signupPage() {
           ${field('email', 'Email', authDraftEmail, 'email', 'required autocomplete="email" maxlength="254"')}
           ${field('password', 'Password (min 10 chars, upper, lower, number)', '', 'password', 'required minlength="10" autocomplete="new-password"')}
           ${field('confirm', 'Confirm password', '', 'password', 'required minlength="10" autocomplete="new-password"')}
-          <button type="submit" class="primary" style="width:100%" ${authBusy || !isSupabaseConfigured ? 'disabled' : ''}>${authBusy ? 'Creating account…' : 'Create account'}</button>
+          <button type="submit" class="primary" style="width:100%" ${authBusy || !isSupabaseConfigured ? 'disabled' : ''}>${authBusy ? `${dawnBtnSpinner}Creating account…` : 'Create account'}</button>
         </form>
         <div class="row" style="margin-top:14px">
           <small>Already have an account?</small>
@@ -1166,6 +1192,10 @@ async function handleAuthenticatedSession(session) {
   let hasRemoteData = false;
   let remoteSettings = null;
 
+  if (splashDismissed && $('page')) {
+    $('page').innerHTML = dawnLoaderHtml('Loading your day…');
+  }
+
   try {
     userProfile = await fetchOwnProfile(currentUser.id);
     if (isOnline()) {
@@ -1259,8 +1289,7 @@ async function maybePromptMigration(userId) {
   migrationPromptOpen = true;
   popup(
     'Import local planner data?',
-    `<p>We found existing planner entries saved locally on this browser (<code>GlowPlanner.v2</code>).</p>
-     <p class="dim">Importing merges them securely into your account using deterministic IDs so re-running never creates duplicates.</p>
+    `<p>We found existing planner entries saved on this device.</p>
      <div class="flex" style="margin-top:16px;justify-content:flex-end">
        <button type="button" id="migSkip">Skip</button>
        <button type="button" id="migExport">Export first</button>
@@ -1345,7 +1374,6 @@ function mergeLocalIntoCurrent(current, legacy) {
 // Account Settings, Export, Deletion, Legal Modals
 // ============================================================================
 function accountPage() {
-  const caps = getAuthCapabilities();
   const email = currentUser?.email || '';
   const tz = userProfile?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const displayName = userProfile?.display_name || db.name || String(currentUser?.user_metadata?.display_name || '').trim().slice(0, 64);
@@ -1355,18 +1383,16 @@ function accountPage() {
     return `
       <div class="two">
         <article>
-          ${title('Account & cloud sync')}
-          <p class="dim">You are currently using Daynoura locally on this device. All changes save to IndexedDB and <code>GlowPlanner.v2</code>.</p>
-          ${configNoticeBanner()}
+          ${title('Account')}
+          <p class="dim">You are using Daynoura on this device.</p>
           <div class="flex" style="margin-top:12px">
             ${btn('Create account', "go('Signup')", 'primary')}
             ${btn('Log in', "go('Login')")}
-            ${btn('Export local JSON', 'backup()')}
+            ${btn('Export backup', 'backup()')}
           </div>
         </article>
         <article>
-          ${title('Privacy & stored data')}
-          <p class="dim">In local mode, no planner entries leave your browser. No analytics or third-party tracking scripts are loaded.</p>
+          ${title('Legal')}
           <div class="flex">
             ${btn('Privacy Policy', 'openPrivacy()', 'mini')}
             ${btn('Terms of Service', 'openTerms()', 'mini')}
@@ -1391,21 +1417,19 @@ function accountPage() {
       </article>
 
       <article>
-        ${title('Sync & offline status')}
+        ${title('Sync')}
         <p><strong id="accountSyncText">${esc(syncText)}</strong></p>
-        <p class="dim">Strategy: offline-first with IndexedDB queue and last-write-wins using <code>updated_at</code> timestamps. Conflicting edits are backed up rather than silently deleted.</p>
         ${lastSyncAt ? `<small>Last synced: ${esc(new Date(lastSyncAt).toLocaleString())}</small>` : ''}
         ${syncState.lastError ? `<div class="notice err">${esc(syncState.lastError)}</div>` : ''}
         <div class="flex" style="margin-top:12px">
           ${btn('Sync now', 'manualSyncNow()', 'primary')}
           ${btn('View conflicts', 'openConflicts()')}
-          ${btn('Import local GlowPlanner.v2', 'manualMigration()')}
+          ${btn('Import local data', 'manualMigration()')}
         </div>
       </article>
 
       <article>
         ${title('Change password')}
-        <p class="dim">Re-authentication is required before changing your password.</p>
         <form id="changePwForm">
           ${field('currentPassword', 'Current password', '', 'password', 'required autocomplete="current-password"')}
           ${field('newPassword', 'New password (min 10 chars, upper, lower, number)', '', 'password', 'required minlength="10" autocomplete="new-password"')}
@@ -1415,28 +1439,16 @@ function accountPage() {
 
       <article>
         ${title('Data & privacy')}
-        <p class="dim">Download a JSON copy of your account data at any time. No third-party analytics run unless you explicitly opt in.</p>
-        <label><input type="checkbox" id="analyticsOptIn" ${db.analyticsEnabled ? 'checked' : ''}> Optional privacy-respecting analytics (off by default)</label>
-        <div class="flex" style="margin-top:10px">
-          ${btn('Export my data (JSON)', 'doAccountExport()', 'primary')}
+        <div class="flex" style="margin-top:4px">
+          ${btn('Export my data', 'doAccountExport()', 'primary')}
           ${btn('Privacy Policy', 'openPrivacy()', 'mini')}
           ${btn('Terms of Service', 'openTerms()', 'mini')}
         </div>
         <div style="margin-top:18px;padding-top:14px;border-top:var(--line)">
           <h3>Delete account</h3>
-          <p class="dim">Permanently removes your planner records from Supabase and clears your local account cache.</p>
+          <p class="dim">Permanently removes your planner records and clears your local data.</p>
           ${btn('Delete account…', 'openDeleteAccountModal()', 'danger')}
         </div>
-      </article>
-
-      <article class="wide">
-        ${title('Security roadmap')}
-        <p class="dim">These sign-in methods are intentionally kept disabled until email authentication is verified in production.</p>
-        <div class="future-row"><span>Google login (OAuth)</span><span class="muted-tag">${caps.googleLogin ? 'Enabled' : 'Planned'}</span></div>
-        <div class="future-row"><span>GitHub login (OAuth)</span><span class="muted-tag">${caps.githubLogin ? 'Enabled' : 'Planned'}</span></div>
-        <div class="future-row"><span>Passkeys (WebAuthn)</span><span class="muted-tag">${caps.passkeys ? 'Enabled' : 'Planned'}</span></div>
-        <div class="future-row"><span>Multi-factor authentication (TOTP)</span><span class="muted-tag">${caps.mfa ? 'Enabled' : 'Planned'}</span></div>
-        <div class="future-row"><span>Login activity &amp; session management</span><span class="muted-tag">${caps.sessionManagement ? 'Enabled' : 'Planned'}</span></div>
       </article>
     </div>`;
 }
@@ -1504,7 +1516,7 @@ async function manualMigration() {
   await setMeta(`migrated:${currentUser.id}`, 'pending');
   const legacy = readLegacyLocalData();
   if (!hasMeaningfulPlannerData(legacy)) {
-    toast('No local GlowPlanner.v2 entries found');
+    toast('No local entries found');
     return;
   }
   await maybePromptMigration(currentUser.id);
@@ -1579,8 +1591,7 @@ function openDeleteAccountModal() {
 function openPrivacy() {
   popup(
     'Privacy Policy',
-    `<p><strong>Offline-first &amp; ad-free:</strong> Guest data stays inside your device storage (IndexedDB / localStorage). Optional cloud accounts sync securely to Supabase PostgreSQL with Row Level Security so only your account can read or edit your records.</p>
-     <p><strong>No ads or silent tracking:</strong> Optional analytics are off by default, and Daynoura never sells your data or asks for camera, microphone, location, or contacts permissions.</p>
+    `<p>Your entries stay private to you and can be exported or deleted anytime. Daynoura never sells your data or asks for camera, microphone, location, or contacts permissions.</p>
      <div class="flex" style="margin-top:12px">
        <a class="mini" href="/privacy" target="_blank" rel="noopener">Open full Privacy Policy</a>
        <a class="mini" href="/delete-account" target="_blank" rel="noopener">Account deletion guide</a>
@@ -2329,7 +2340,7 @@ function medStateCopy(item, state, k = date) {
     return {
       short: 'Taken',
       headline: `${item.name} taken`,
-      detail: [cat.shortLabel, daysLabel !== 'Every day' ? daysLabel : '', durLabel, item.time ? `Scheduled ${item.time}` : '', 'Happy & glowing today']
+      detail: [cat.shortLabel, daysLabel !== 'Every day' ? daysLabel : '', durLabel, item.time ? `Scheduled ${item.time}` : '']
         .filter(Boolean)
         .join(' · '),
       actionLabel: 'Taken ✓ · Undo',
@@ -2772,7 +2783,7 @@ function pickMedModalCat(catKey) {
     preview.innerHTML = `<div class="med-mascot" data-med-state="happy">${medicineMascotSvg(cat.key, 'happy', 66)}</div>
       <div class="med-modal-preview-copy">
         <strong>${esc(cat.label)}</strong>
-        <span>${esc(cat.desc)} · Happy &amp; sparkling when taken, sad if missed</span>
+        <span>${esc(cat.desc)}</span>
       </div>`;
   }
 }
@@ -2901,7 +2912,7 @@ function openMedicineEdit(rawId = '', defaultCat = '') {
     <div class="med-mascot" data-med-state="happy">${medicineMascotSvg(cat.key, 'happy', 66)}</div>
     <div class="med-modal-preview-copy">
       <strong>${esc(cat.label)}</strong>
-      <span>${esc(cat.desc)} · Happy &amp; sparkling when taken, sad if missed</span>
+      <span>${esc(cat.desc)}</span>
     </div>
   </div>`;
 
@@ -2918,7 +2929,6 @@ function openMedicineEdit(rawId = '', defaultCat = '') {
         ${field('time', 'Scheduled time (optional)', x.time || '', 'time', '')}
         ${field('tag', 'Dosage / note', initialTag, 'text', 'maxlength="120" placeholder="e.g. 1 capsule · With food"')}
       </div>` +
-      `<small class="dim med-time-hint">Mascot waits on rest days, nudges near scheduled time on active days, sparks when taken, and looks sad if late.</small>` +
       area('note', 'Instructions (optional)', x.note || '', 2),
     (a) => {
       const unitInfo = parseMedUnit(a.unit || '');
@@ -4038,10 +4048,10 @@ function pages() {
     case 'Account':
       return accountPage();
     case 'Backup':
-      return `<article>${title('Offline data & backup')}
-        <p>Your entries are saved locally in IndexedDB (and <code>GlowPlanner.v2</code> in offline mode). Download a JSON copy before clearing browser data.</p>
-        <div class="flex">${btn('Download backup', 'backup()', 'primary')}${currentUser ? btn('Export cloud account', 'doAccountExport()') : ''}</div>
-        <label>Restore a Daynoura or Glow JSON backup, including the earlier demo<input type="file" accept=".json" onchange="restore(files[0])"></label>
+      return `<article>${title('Data & backup')}
+        <p class="dim">Download a backup copy anytime.</p>
+        <div class="flex">${btn('Download backup', 'backup()', 'primary')}${currentUser ? btn('Export account data', 'doAccountExport()') : ''}</div>
+        <label>Restore from backup<input type="file" accept=".json" onchange="restore(files[0])"></label>
       </article>`;
     case 'Workouts':
       return weekstrip() + card(view, onDate(view));
@@ -5179,73 +5189,79 @@ window.addEventListener('offline', () => {
 // Bootstrap
 // ============================================================================
 async function bootstrap() {
-  syncOfflineBar();
-  const dismissBtn = $('remindDismiss');
-  if (dismissBtn) dismissBtn.onclick = () => ($('remind').hidden = true);
-
-  // Honor Android/PWA shortcut deep link (?view=Today|Library|Sleep)
-  let requestedShortcut = '';
+  const splashFailsafe = setTimeout(dismissSplash, 3500);
   try {
-    const qp = new URLSearchParams(window.location.search).get('view') || '';
-    if (['Today', 'Library', 'Sleep'].includes(qp)) requestedShortcut = qp;
-  } catch {
-    requestedShortcut = '';
-  }
+    syncOfflineBar();
+    const dismissBtn = $('remindDismiss');
+    if (dismissBtn) dismissBtn.onclick = () => ($('remind').hidden = true);
 
-  // Load guest theme preference immediately so the landing page feels warm & personalized
-  const legacy = readLegacyLocalData();
-  if (legacy) {
-    db = legacy;
-  } else {
-    const cachedGuest = await loadLocalState('guest');
-    if (cachedGuest?.data && validatePlannerData(cachedGuest.data)) {
-      db = cachedGuest.data;
+    // Honor Android/PWA shortcut deep link (?view=Today|Library|Sleep)
+    let requestedShortcut = '';
+    try {
+      const qp = new URLSearchParams(window.location.search).get('view') || '';
+      if (['Today', 'Library', 'Sleep'].includes(qp)) requestedShortcut = qp;
+    } catch {
+      requestedShortcut = '';
     }
-  }
-  applyDefaultCocoaLightIfUnset(db, hasBrowserThemeChosen());
 
-  // Detect Supabase password recovery links cleanly before stripping URL hash tokens
-  if (typeof window !== 'undefined' && /type=recovery/.test(window.location.hash)) {
-    recoveryMode = true;
-  }
-
-  if (isSupabaseConfigured) {
-    subscribeAuthChanges(async (event, session) => {
-      if (event === 'PASSWORD_RECOVERY') {
-        recoveryMode = true;
-        currentSession = session;
-        currentUser = session?.user || null;
-        view = 'ResetPassword';
-        render();
-        return;
+    // Load guest theme preference immediately so the landing page feels warm & personalized
+    const legacy = readLegacyLocalData();
+    if (legacy) {
+      db = legacy;
+    } else {
+      const cachedGuest = await loadLocalState('guest');
+      if (cachedGuest?.data && validatePlannerData(cachedGuest.data)) {
+        db = cachedGuest.data;
       }
-      if (event === 'SIGNED_OUT') {
-        currentSession = null;
-        currentUser = null;
-        userProfile = null;
-        if (!guestMode) {
-          db = createDefaultPlannerState();
-          view = 'Landing';
+    }
+    applyDefaultCocoaLightIfUnset(db, hasBrowserThemeChosen());
+
+    // Detect Supabase password recovery links cleanly before stripping URL hash tokens
+    if (typeof window !== 'undefined' && /type=recovery/.test(window.location.hash)) {
+      recoveryMode = true;
+    }
+
+    if (isSupabaseConfigured) {
+      subscribeAuthChanges(async (event, session) => {
+        if (event === 'PASSWORD_RECOVERY') {
+          recoveryMode = true;
+          currentSession = session;
+          currentUser = session?.user || null;
+          view = 'ResetPassword';
+          render();
+          return;
+        }
+        if (event === 'SIGNED_OUT') {
+          currentSession = null;
+          currentUser = null;
+          userProfile = null;
+          if (!guestMode) {
+            db = createDefaultPlannerState();
+            view = 'Landing';
+            render();
+          }
+        }
+      });
+
+      const session = await getCurrentSession();
+      clearSensitiveUrlState();
+      if (session) {
+        await handleAuthenticatedSession(session);
+        if (requestedShortcut && !PUBLIC_VIEWS.has(view)) {
+          view = requestedShortcut;
           render();
         }
-      }
-    });
-
-    const session = await getCurrentSession();
-    clearSensitiveUrlState();
-    if (session) {
-      await handleAuthenticatedSession(session);
-      if (requestedShortcut && !PUBLIC_VIEWS.has(view)) {
-        view = requestedShortcut;
+      } else {
+        view = recoveryMode ? 'ResetPassword' : 'Landing';
         render();
       }
     } else {
-      view = recoveryMode ? 'ResetPassword' : 'Landing';
+      view = 'Landing';
       render();
     }
-  } else {
-    view = 'Landing';
-    render();
+  } finally {
+    clearTimeout(splashFailsafe);
+    dismissSplash();
   }
 }
 

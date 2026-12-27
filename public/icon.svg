@@ -1,32 +1,58 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#1a1f4a"/>
-      <stop offset="52%" stop-color="#312b69"/>
-      <stop offset="100%" stop-color="#5d428f"/>
+    <linearGradient id="dawnSky" x1="0" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#fbf6f0"/>
+      <stop offset="52%" stop-color="#efe0d0"/>
+      <stop offset="100%" stop-color="#dfc3a9"/>
     </linearGradient>
-    <radialGradient id="halo" cx="50%" cy="46%" r="40%">
-      <stop offset="0%" stop-color="#ffe7b8" stop-opacity="0.72"/>
-      <stop offset="48%" stop-color="#c6b1ff" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="#c6b1ff" stop-opacity="0"/>
+    <radialGradient id="dawnGlow" cx="50%" cy="40%" r="44%">
+      <stop offset="0%" stop-color="#fffdf9" stop-opacity="0.98"/>
+      <stop offset="48%" stop-color="#fae9d4" stop-opacity="0.68"/>
+      <stop offset="100%" stop-color="#e8cbb0" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="star" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#fff8e3"/>
-      <stop offset="100%" stop-color="#ffd599"/>
+    <linearGradient id="dawnSpark" x1="0.2" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#d89b6e"/>
+      <stop offset="55%" stop-color="#b0724e"/>
+      <stop offset="100%" stop-color="#7d492f"/>
     </linearGradient>
-    <linearGradient id="hill" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#272452"/>
-      <stop offset="100%" stop-color="#131633"/>
+    <linearGradient id="hillBack" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#cfa88a"/>
+      <stop offset="100%" stop-color="#b38466"/>
+    </linearGradient>
+    <linearGradient id="hillMid" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#9e6e52"/>
+      <stop offset="100%" stop-color="#795039"/>
+    </linearGradient>
+    <linearGradient id="hillFront" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6e4733"/>
+      <stop offset="100%" stop-color="#4d3123"/>
     </linearGradient>
   </defs>
-  <rect width="512" height="512" fill="url(#bg)"/>
-  <circle cx="256" cy="236" r="186" fill="url(#halo)"/>
-  <circle cx="116" cy="128" r="5" fill="#fff5d6" opacity="0.78"/>
-  <circle cx="394" cy="116" r="4.5" fill="#e8deff" opacity="0.72"/>
-  <circle cx="372" cy="186" r="3.2" fill="#fff5d6" opacity="0.6"/>
-  <circle cx="144" cy="198" r="3.5" fill="#e8deff" opacity="0.58"/>
-  <path d="M256 96 C264 176 300 212 380 220 C300 228 264 264 256 344 C248 264 212 228 132 220 C212 212 248 176 256 96 Z" fill="url(#star)"/>
-  <circle cx="256" cy="220" r="18" fill="#fffcf2"/>
-  <path d="M0 392 Q132 332 256 368 Q380 404 512 346 L512 512 L0 512 Z" fill="url(#hill)" opacity="0.92"/>
-  <path d="M0 426 Q146 376 286 410 Q402 438 512 396 L512 512 L0 512 Z" fill="#10132b"/>
+
+  <!-- Full-bleed warm dawn sky -->
+  <rect width="512" height="512" fill="url(#dawnSky)"/>
+
+  <!-- Soft sunlit halo -->
+  <circle cx="256" cy="204" r="198" fill="url(#dawnGlow)"/>
+
+  <!-- Subtle rhythm orbit ring (clears hills cleanly & sits inside maskable safe zone) -->
+  <circle cx="256" cy="204" r="122" fill="none" stroke="#b78162" stroke-width="2.6" stroke-opacity="0.24"/>
+
+  <!-- Delicate dawn motes cleanly placed relative to the orbit ring -->
+  <circle cx="144" cy="120" r="6" fill="#c98f66" opacity="0.52"/>
+  <circle cx="372" cy="126" r="5" fill="#b78162" opacity="0.48"/>
+  <circle cx="332" cy="272" r="4" fill="#9a6445" opacity="0.40"/>
+  <circle cx="182" cy="264" r="3.6" fill="#c98f66" opacity="0.38"/>
+
+  <!-- Primary 4-point Daynoura dawn spark -->
+  <path d="M256 96 C264 168 294 196 364 204 C294 212 264 240 256 312 C248 240 218 212 148 204 C218 196 248 168 256 96 Z" fill="url(#dawnSpark)"/>
+  <!-- Luminous inner diamond accent -->
+  <path d="M256 156 C260 185 275 200 304 204 C275 208 260 223 256 252 C252 223 237 208 208 204 C237 200 252 185 256 156 Z" fill="#fffaf2" opacity="0.44"/>
+  <!-- Glowing warm ivory core -->
+  <circle cx="256" cy="204" r="16.5" fill="#fffcf7"/>
+
+  <!-- Layered warm cocoa rolling hills -->
+  <path d="M0 374 Q128 320 268 358 Q396 390 512 336 L512 512 L0 512 Z" fill="url(#hillBack)" opacity="0.88"/>
+  <path d="M0 408 Q154 356 302 394 Q418 424 512 380 L512 512 L0 512 Z" fill="url(#hillMid)" opacity="0.96"/>
+  <path d="M0 446 Q138 402 282 436 Q404 464 512 428 L512 512 L0 512 Z" fill="url(#hillFront)"/>
 </svg>

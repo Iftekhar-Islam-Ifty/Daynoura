@@ -52,6 +52,7 @@ const ICON_PATHS = {
   Play: '<path d="M8 5.5v13l11-6.5Z" fill="currentColor" stroke="none"/>',
   Pause: '<rect x="6.5" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/><rect x="13.5" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/>',
   Droplet: '<path d="M12 3s6.5 6.8 6.5 11.5a6.5 6.5 0 0 1-13 0C5.5 9.8 12 3 12 3Z"/>',
+  Medicine: '<path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/>',
 };
 
 export function navIcon(name, size = 18) {
@@ -306,4 +307,303 @@ export function shelfCatSvg() {
     <circle cx="36.5" cy="25.5" r=".7" fill="#fff"/>
   </svg>`;
 }
+
+export const MED_CATEGORIES = [
+  { key: 'capsule', label: 'Capsule', shortLabel: 'Capsule', defaultDosage: '1 capsule', tint: '#e47c67', accent2: '#f6d28b', desc: 'Pills & capsules' },
+  { key: 'tablet', label: 'Tablet', shortLabel: 'Tablet', defaultDosage: '1 tablet', tint: '#7999c7', accent2: '#d5e4f7', desc: 'Round tablets' },
+  { key: 'lotion', label: 'Lotion / Cream', shortLabel: 'Lotion', defaultDosage: 'Apply thin layer', tint: '#df95b0', accent2: '#f7dbe6', desc: 'Creams & skincare' },
+  { key: 'syrup', label: 'Syrup / Liquid', shortLabel: 'Syrup', defaultDosage: '10 ml / 1 spoon', tint: '#c96f8f', accent2: '#f2adc4', desc: 'Tonics & syrups' },
+  { key: 'drops', label: 'Drops', shortLabel: 'Drops', defaultDosage: '2 drops', tint: '#5da6cf', accent2: '#bfe5f8', desc: 'Eye, ear & serum drops' },
+  { key: 'inhaler', label: 'Inhaler / Spray', shortLabel: 'Inhaler', defaultDosage: '1–2 puffs', tint: '#6ca98b', accent2: '#cae7d7', desc: 'Inhalers & sprays' },
+  { key: 'patch', label: 'Patch / Care', shortLabel: 'Patch', defaultDosage: 'Fresh patch', tint: '#c58f65', accent2: '#eed1b6', desc: 'Patches & care' },
+  { key: 'gummy', label: 'Vitamin / Gummy', shortLabel: 'Vitamin', defaultDosage: '1 chewable', tint: '#e3a54d', accent2: '#fde29c', desc: 'Vitamins & gummies' },
+];
+
+export const MED_PRESETS = [
+  { name: 'Morning Vitamin Capsule', cat: 'capsule', time: '08:30', tag: '1 capsule · After breakfast', days: [0, 1, 2, 3, 4, 5, 6], durationDays: 0 },
+  { name: 'Night Face Lotion', cat: 'lotion', time: '21:30', tag: 'Apply thin layer · Before bed', days: [0, 1, 2, 3, 4, 5, 6], durationDays: 0 },
+  { name: '7-Day Recovery Capsule', cat: 'capsule', time: '09:00', tag: '1 capsule · Morning', days: [0, 1, 2, 3, 4, 5, 6], durationDays: 7 },
+  { name: 'Soothing Eye Drops', cat: 'drops', time: '14:00', tag: '2 drops each eye', days: [1, 3, 5], durationDays: 0 },
+];
+
+export const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+export const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const ALL_WEEKDAYS = [0, 1, 2, 3, 4, 5, 6];
+
+export function getMedCategory(catKey) {
+  return MED_CATEGORIES.find((c) => c.key === catKey) || MED_CATEGORIES[0];
+}
+
+export function normalizeMedDays(days) {
+  if (!Array.isArray(days)) return [...ALL_WEEKDAYS];
+  const clean = [...new Set(days.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6))].sort((a, b) => a - b);
+  return clean.length ? clean : [...ALL_WEEKDAYS];
+}
+
+export function normalizeMedDuration(val) {
+  const n = Math.round(Number(val) || 0);
+  return n >= 1 ? Math.min(365, n) : 0;
+}
+
+export function parseMedUnit(unit) {
+  const parts = String(unit || '').split(':');
+  const cat = getMedCategory(parts[1] || 'capsule').key;
+  let days = [...ALL_WEEKDAYS];
+  let durationDays = 0;
+
+  if (parts[2] && /^[0-6]{1,7}$/.test(parts[2])) {
+    days = normalizeMedDays(parts[2].split('').map(Number));
+  }
+  const durPart = parts[3] || (!parts[2] || /^[0-6]{1,7}$/.test(parts[2]) ? '' : parts[2]);
+  const m = /^(\d{1,3})d$/.exec(durPart || '');
+  if (m) {
+    durationDays = normalizeMedDuration(m[1]);
+  }
+  return { cat, days, durationDays };
+}
+
+export function encodeMedUnit(catKey, days = ALL_WEEKDAYS, durationDays = 0) {
+  const cat = getMedCategory(catKey).key;
+  const cleanDays = normalizeMedDays(days);
+  const dur = normalizeMedDuration(durationDays);
+  if (cleanDays.length === 7 && dur === 0) return `med:${cat}`;
+  const dayStr = cleanDays.join('');
+  return dur > 0 ? `med:${cat}:${dayStr}:${dur}d` : `med:${cat}:${dayStr}`;
+}
+
+export function formatMedDaysSummary(days) {
+  const clean = normalizeMedDays(days);
+  if (clean.length === 7) return 'Every day';
+  if (clean.length === 5 && [1, 2, 3, 4, 5].every((d) => clean.includes(d))) return 'Weekdays';
+  if (clean.length === 2 && clean.includes(0) && clean.includes(6)) return 'Weekends';
+  return WEEKDAY_ORDER.filter((d) => clean.includes(d))
+    .map((d) => WEEKDAY_SHORT[d])
+    .join(', ');
+}
+
+export function addMedDaysIso(isoDate, deltaDays) {
+  const d = new Date(`${isoDate}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  d.setDate(d.getDate() + Number(deltaDays || 0));
+  const pad2 = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+export function evaluateMedSchedule(item, dateKey) {
+  const parsed = parseMedUnit(item?.unit);
+  const validStart = /^\d{4}-\d{2}-\d{2}$/.test(String(item?.date || ''));
+  const startDate = validStart ? item.date : dateKey;
+  const endDate = parsed.durationDays > 0 ? addMedDaysIso(startDate, parsed.durationDays - 1) : '';
+  const startTs = Date.parse(`${startDate}T12:00:00`);
+  const curTs = Date.parse(`${dateKey}T12:00:00`);
+  const dayNum = Number.isFinite(startTs) && Number.isFinite(curTs) ? Math.round((curTs - startTs) / 86400000) + 1 : 1;
+  const weekday = new Date(`${dateKey}T12:00:00`).getDay();
+
+  let status = 'active';
+  if (dateKey < startDate) status = 'before_start';
+  else if (parsed.durationDays > 0 && dateKey > endDate) status = 'completed';
+  else if (!parsed.days.includes(weekday)) status = 'off_day';
+
+  return {
+    status,
+    scheduled: status === 'active',
+    cat: parsed.cat,
+    days: parsed.days,
+    durationDays: parsed.durationDays,
+    startDate,
+    endDate,
+    dayNum,
+  };
+}
+
+export function nextMedScheduledDate(item, fromDateKey, maxLookahead = 30) {
+  const sched = evaluateMedSchedule(item, fromDateKey);
+  if (sched.status === 'completed') return '';
+  for (let i = 1; i <= maxLookahead; i++) {
+    const candidate = addMedDaysIso(fromDateKey, i);
+    const res = evaluateMedSchedule(item, candidate);
+    if (res.scheduled) return candidate;
+    if (res.status === 'completed') return '';
+  }
+  return '';
+}
+
+export function formatMedDurationSummary(durationDays, dayNum = 0, endDate = '') {
+  const dur = normalizeMedDuration(durationDays);
+  if (!dur) return 'Ongoing';
+  if (dayNum >= 1 && dayNum <= dur) return `Day ${dayNum} of ${dur}`;
+  if (endDate) return `${dur}d course`;
+  return `${dur} days`;
+}
+
+function medFaceSvg(state = 'waiting', cx = 60, cy = 62, faceScale = 1) {
+  const ink = '#2d2336';
+  const s = faceScale;
+  const cheeks =
+    state === 'happy' || state === 'waiting'
+      ? `<g class="med-cheeks" opacity="${state === 'happy' ? '.72' : '.38'}">
+          <circle cx="${-11 * s}" cy="${3.5 * s}" r="${3.1 * s}" fill="#f07e8e"/>
+          <circle cx="${11 * s}" cy="${3.5 * s}" r="${3.1 * s}" fill="#f07e8e"/>
+        </g>`
+      : '';
+
+  let eyes = '';
+  if (state === 'happy') {
+    eyes = `<g class="med-eyes">
+      <path d="M${-9.2 * s} ${-1 * s} Q${-6.2 * s} ${-5.4 * s} ${-3.2 * s} ${-1 * s}" stroke="${ink}" stroke-width="${2.3 * s}" fill="none" stroke-linecap="round"/>
+      <path d="M${3.2 * s} ${-1 * s} Q${6.2 * s} ${-5.4 * s} ${9.2 * s} ${-1 * s}" stroke="${ink}" stroke-width="${2.3 * s}" fill="none" stroke-linecap="round"/>
+    </g>`;
+  } else if (state === 'sad') {
+    eyes = `<g class="med-eyes">
+      <path d="M${-9.5 * s} ${-5.2 * s} L${-4.4 * s} ${-3.5 * s}" stroke="${ink}" stroke-width="${1.7 * s}" stroke-linecap="round" opacity=".78"/>
+      <path d="M${9.5 * s} ${-5.2 * s} L${4.4 * s} ${-3.5 * s}" stroke="${ink}" stroke-width="${1.7 * s}" stroke-linecap="round" opacity=".78"/>
+      <circle cx="${-6.4 * s}" cy="${-0.8 * s}" r="${2.2 * s}" fill="${ink}"/>
+      <circle cx="${6.4 * s}" cy="${-0.8 * s}" r="${2.2 * s}" fill="${ink}"/>
+      <circle cx="${-7.1 * s}" cy="${-1.5 * s}" r="${0.7 * s}" fill="#fff"/>
+      <circle cx="${5.7 * s}" cy="${-1.5 * s}" r="${0.7 * s}" fill="#fff"/>
+    </g>
+    <path class="med-tear" d="M${9.2 * s} ${2 * s} Q${11.8 * s} ${6 * s} ${9.2 * s} ${7.8 * s} Q${6.6 * s} ${6 * s} ${9.2 * s} ${2 * s}Z" fill="#6db5f2"/>`;
+  } else if (state === 'due') {
+    eyes = `<g class="med-eyes">
+      <path d="M${-9.2 * s} ${-5.8 * s} Q${-6.2 * s} ${-7.6 * s} ${-3.4 * s} ${-5.8 * s}" stroke="${ink}" stroke-width="${1.6 * s}" fill="none" stroke-linecap="round" opacity=".68"/>
+      <path d="M${3.4 * s} ${-5.8 * s} Q${6.2 * s} ${-7.6 * s} ${9.2 * s} ${-5.8 * s}" stroke="${ink}" stroke-width="${1.6 * s}" fill="none" stroke-linecap="round" opacity=".68"/>
+      <circle cx="${-6.3 * s}" cy="${-1.5 * s}" r="${2.4 * s}" fill="${ink}"/>
+      <circle cx="${6.3 * s}" cy="${-1.5 * s}" r="${2.4 * s}" fill="${ink}"/>
+      <circle cx="${-5.5 * s}" cy="${-2.4 * s}" r="${0.8 * s}" fill="#fff"/>
+      <circle cx="${7.1 * s}" cy="${-2.4 * s}" r="${0.8 * s}" fill="#fff"/>
+    </g>`;
+  } else {
+    eyes = `<g class="med-eyes">
+      <circle cx="${-6.2 * s}" cy="${-1.4 * s}" r="${2.1 * s}" fill="${ink}"/>
+      <circle cx="${6.2 * s}" cy="${-1.4 * s}" r="${2.1 * s}" fill="${ink}"/>
+      <circle cx="${-5.5 * s}" cy="${-2.1 * s}" r="${0.7 * s}" fill="#fff"/>
+      <circle cx="${6.9 * s}" cy="${-2.1 * s}" r="${0.7 * s}" fill="#fff"/>
+    </g>`;
+  }
+
+  let mouth = '';
+  if (state === 'happy') {
+    mouth = `<path class="med-mouth" d="M${-6.4 * s} ${4 * s} Q0 ${12 * s} ${6.4 * s} ${4 * s} Z" fill="${ink}"/>
+      <path d="M${-3.4 * s} ${7.6 * s} Q0 ${10.2 * s} ${3.4 * s} ${7.6 * s} Q0 ${6 * s} ${-3.4 * s} ${7.6 * s}Z" fill="#f28492"/>`;
+  } else if (state === 'sad') {
+    mouth = `<path class="med-mouth" d="M${-5.4 * s} ${7.2 * s} Q0 ${2.4 * s} ${5.4 * s} ${7.2 * s}" stroke="${ink}" stroke-width="${2.1 * s}" fill="none" stroke-linecap="round"/>`;
+  } else if (state === 'due') {
+    mouth = `<ellipse class="med-mouth" cx="0" cy="${6 * s}" rx="${2.8 * s}" ry="${2.3 * s}" fill="${ink}" opacity=".88"/>`;
+  } else {
+    mouth = `<path class="med-mouth" d="M${-4.8 * s} ${4.8 * s} Q0 ${8.2 * s} ${4.8 * s} ${4.8 * s}" stroke="${ink}" stroke-width="${2 * s}" fill="none" stroke-linecap="round"/>`;
+  }
+
+  return `<g transform="translate(${cx} ${cy})">${cheeks}${eyes}${mouth}</g>`;
+}
+
+function medSparksLayer(tint = '#ffd36b', active = false) {
+  if (!active) return '';
+  return `<g class="med-sparks" aria-hidden="true">
+    <path class="med-spark s1" d="M22 24 L24.2 30.2 L30.4 32.4 L24.2 34.6 L22 40.8 L19.8 34.6 L13.6 32.4 L19.8 30.2 Z" fill="#ffd96b"/>
+    <path class="med-spark s2" d="M97 22 L98.8 27.2 L104 29 L98.8 30.8 L97 36 L95.2 30.8 L90 29 L95.2 27.2 Z" fill="#ff9fb8"/>
+    <path class="med-spark s3" d="M101 80 L102.6 84.4 L107 86 L102.6 87.6 L101 92 L99.4 87.6 L95 86 L99.4 84.4 Z" fill="#ffd96b"/>
+    <circle class="med-spark s4" cx="19" cy="84" r="3.4" fill="${tint}"/>
+    <circle class="med-spark s2" cx="60" cy="12" r="2.6" fill="#fff3b0"/>
+  </g>`;
+}
+
+export function medicineMascotSvg(catKey = 'capsule', state = 'waiting', size = 120) {
+  const cat = getMedCategory(catKey);
+  const s = ['happy', 'waiting', 'due', 'sad'].includes(state) ? state : 'waiting';
+  const stroke = 'rgba(42,30,48,.18)';
+  let body = '';
+  let face = medFaceSvg(s, 60, 62, 1);
+
+  switch (cat.key) {
+    case 'tablet':
+      body = `
+        <circle cx="60" cy="64" r="34" fill="#6382b0" opacity=".25"/>
+        <circle cx="60" cy="60" r="34" fill="#dfe9f7" stroke="${stroke}" stroke-width="2"/>
+        <circle cx="60" cy="60" r="29" fill="#f3f7fe"/>
+        <path d="M36 42 Q60 28 84 42" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity=".82"/>
+        <line x1="36" y1="36" x2="84" y2="36" stroke="#c3d3ea" stroke-width="2" stroke-linecap="round" opacity=".55"/>`;
+      face = medFaceSvg(s, 60, 62, 1.05);
+      break;
+
+    case 'lotion':
+      body = `
+        <path d="M55 24 L65 24 L65 34 L55 34 Z" fill="#e9c8d6" stroke="${stroke}" stroke-width="1.5"/>
+        <path d="M46 18 L76 18 Q81 18 81 22.5 Q81 25 76 25 L52 25 L52 28 L46 28 Z" fill="#ffffff" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round"/>
+        <circle cx="81" cy="31" r="3.6" fill="#fff7fa" stroke="${stroke}" stroke-width="1.2"/>
+        <rect x="33" y="34" width="54" height="62" rx="18" fill="#f6c6d8" stroke="${stroke}" stroke-width="2"/>
+        <rect x="39" y="45" width="42" height="40" rx="12" fill="#fff9fb" opacity=".92"/>
+        <path d="M42 41 Q45 38 49 38" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity=".85"/>`;
+      face = medFaceSvg(s, 60, 64, 0.96);
+      break;
+
+    case 'syrup':
+      body = `
+        <rect x="47" y="18" width="26" height="12" rx="4" fill="#f3dce5" stroke="${stroke}" stroke-width="1.6"/>
+        <path d="M49 30 L71 30 L79 44 Q84 50 84 60 L84 86 Q84 96 73 96 L47 96 Q36 96 36 86 L36 60 Q36 50 41 44 Z" fill="#f9eaf0" stroke="${stroke}" stroke-width="2"/>
+        <path d="M38 62 Q49 58 60 62 T82 62 L82 86 Q82 94 73 94 L47 94 Q38 94 38 86 Z" fill="#df7ea0" opacity=".86"/>
+        <rect x="43" y="49" width="34" height="36" rx="10" fill="#fffafc" opacity=".92"/>
+        <path d="M42 46 L42 54" stroke="#fff" stroke-width="2.6" stroke-linecap="round" opacity=".8"/>`;
+      face = medFaceSvg(s, 60, 67, 0.92);
+      break;
+
+    case 'drops':
+      body = `
+        <path d="M55 17 Q60 11 65 17 L66 32 L54 32 Z" fill="#d9eef9" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round"/>
+        <rect x="48" y="31" width="24" height="8" rx="3" fill="#ffffff" stroke="${stroke}" stroke-width="1.5"/>
+        <path d="M37 56 Q37 40 60 40 Q83 40 83 56 L83 84 Q83 96 70 96 L50 96 Q37 96 37 84 Z" fill="#9ed4f0" stroke="${stroke}" stroke-width="2"/>
+        <rect x="43" y="52" width="34" height="34" rx="12" fill="#f4fbff" opacity=".94"/>
+        <path d="M89 24 Q95 33 89 37 Q83 33 89 24Z" fill="#7ec6f2" stroke="${stroke}" stroke-width="1.2"/>`;
+      face = medFaceSvg(s, 60, 69, 0.92);
+      break;
+
+    case 'inhaler':
+      body = `
+        <rect x="43" y="19" width="24" height="22" rx="6" fill="#d8eee1" stroke="${stroke}" stroke-width="1.6"/>
+        <path d="M37 37 L73 37 L73 74 Q73 84 85 84 L89 84 Q93 84 93 90 Q93 96 86 96 L53 96 Q37 96 37 80 Z" fill="#82bf9f" stroke="${stroke}" stroke-width="2" stroke-linejoin="round"/>
+        <rect x="42" y="47" width="26" height="34" rx="8" fill="#f4fcf7" opacity=".94"/>
+        <circle cx="96" cy="70" r="5" fill="#d9f2e4" opacity="${s === 'happy' || s === 'due' ? '.95' : '.48'}"/>
+        <circle cx="104" cy="63" r="3.6" fill="#e6f7ee" opacity="${s === 'happy' || s === 'due' ? '.92' : '.38'}"/>`;
+      face = medFaceSvg(s, 55, 64, 0.84);
+      break;
+
+    case 'patch':
+      body = `
+        <g transform="rotate(-12 60 60)">
+          <rect x="20" y="39" width="80" height="42" rx="20" fill="#e5b38a" stroke="${stroke}" stroke-width="2"/>
+          <rect x="38" y="41" width="44" height="38" rx="10" fill="#fff7ee"/>
+          <circle cx="29" cy="54" r="1.8" fill="#b77f54" opacity=".6"/><circle cx="29" cy="66" r="1.8" fill="#b77f54" opacity=".6"/>
+          <circle cx="91" cy="54" r="1.8" fill="#b77f54" opacity=".6"/><circle cx="91" cy="66" r="1.8" fill="#b77f54" opacity=".6"/>
+        </g>`;
+      face = medFaceSvg(s, 60, 60, 0.94);
+      break;
+
+    case 'gummy':
+      body = `
+        <path d="M60 22 C72 22 76 30 84 35 C94 40 97 52 91 63 C87 70 89 82 81 89 C73 96 66 91 60 91 C54 91 47 96 39 89 C31 82 33 70 29 63 C23 52 26 40 36 35 C44 30 48 22 60 22 Z" fill="#f7c465" stroke="${stroke}" stroke-width="2"/>
+        <path d="M40 38 Q56 26 76 34" fill="none" stroke="#fff6d4" stroke-width="4" stroke-linecap="round" opacity=".82"/>
+        <circle cx="44" cy="40" r="1.4" fill="#fff7dc" opacity=".8"/><circle cx="77" cy="44" r="1.5" fill="#fff7dc" opacity=".8"/><circle cx="42" cy="78" r="1.4" fill="#fff7dc" opacity=".8"/>`;
+      face = medFaceSvg(s, 60, 60, 1);
+      break;
+
+    case 'capsule':
+    default:
+      body = `
+        <g transform="rotate(-14 60 60)">
+          <rect x="35" y="18" width="50" height="84" rx="25" fill="#fae2b8" stroke="${stroke}" stroke-width="2"/>
+          <path d="M35 60 L35 43 A25 25 0 0 1 85 43 L85 60 Z" fill="#ef8771"/>
+          <line x1="36" y1="60" x2="84" y2="60" stroke="${stroke}" stroke-width="1.6"/>
+          <path d="M45 31 Q45 25 53 25" fill="none" stroke="rgba(255,255,255,.78)" stroke-width="3.6" stroke-linecap="round"/>
+          <rect x="43" y="45" width="34" height="30" rx="14" fill="rgba(255,255,255,.64)"/>
+        </g>`;
+      face = medFaceSvg(s, 60, 60, 0.98);
+      break;
+  }
+
+  return `<svg class="med-mascot-svg" width="${size}" height="${size}" viewBox="0 0 120 120" aria-hidden="true">
+    <circle class="med-halo" cx="60" cy="60" r="48" fill="${cat.accent2}" opacity="${s === 'happy' ? '.42' : s === 'due' ? '.3' : '.18'}"/>
+    <g class="med-body">${body}${face}</g>
+    ${medSparksLayer(cat.tint, s === 'happy')}
+  </svg>`;
+}
+
 

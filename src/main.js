@@ -11,11 +11,25 @@ import {
   shelfPlantSvg,
   shelfFrameSvg,
   shelfCatSvg,
+  MED_CATEGORIES,
+  MED_PRESETS,
+  WEEKDAY_ORDER,
+  WEEKDAY_SHORT,
+  getMedCategory,
+  parseMedUnit,
+  encodeMedUnit,
+  formatMedDaysSummary,
+  formatMedDurationSummary,
+  addMedDaysIso,
+  evaluateMedSchedule,
+  nextMedScheduledDate,
+  medicineMascotSvg,
 } from './lib/visuals.js';
 import {
   esc,
   safeDate,
   safeId,
+  safeTime,
   sanitizeItemKind,
   validatePlannerData,
   validatePassword,
@@ -121,7 +135,7 @@ const hues = [304, 136, 261, 34, 10, 225, 80, 202, 334, 25, 213, 244];
 const groups = {
   Planner: ['Today', 'Index', 'Year', 'Month', 'Week', 'Daily plan', 'Important dates'],
   Growth: ['Habits', 'Dreams', 'Goals', 'Projects', 'Weekly review'],
-  Life: ['Meals', 'Groceries', 'Self care', 'Workouts', 'Journal', 'Notebook', 'Library', 'Sleep', 'Orchard', 'Breathe'],
+  Life: ['Meals', 'Groceries', 'Self care', 'Medicine', 'Workouts', 'Journal', 'Notebook', 'Library', 'Sleep', 'Orchard', 'Breathe'],
   Settings: ['Customize', 'Account', 'Backup'],
 };
 const symbols = '⌂ ✧ ◫ ▦ ▤ ◷ ♢ ✿ ☆ ◎ ▱ ▥ ♨ ◇ ♡ ↗ ✎ ▧ ▥ ♧ ◌ ⚙ ☻ ⇩'.split(' ');
@@ -152,6 +166,11 @@ let habitTimerId = '';
 let habitTimerSecs = 600;
 let habitTimerRunning = false;
 let habitTimerInterval = null;
+let medFocusId = '';
+let medFilter = 'all';
+let medBurstId = '';
+let medBurstTimer = null;
+let seenMinute = `${new Date().getHours()}:${new Date().getMinutes()}`;
 let railCollapsed = false;
 let deferredInstallPrompt = null;
 let pwaInstalled = false;
@@ -653,7 +672,10 @@ function render() {
 
   $('side').innerHTML =
     `<div class="rail-head">
-      <div class="brand-lockup" onclick="go('Index')"><b class="logo">Daynoura ✧</b><div class="brand-slogan">Light for your daily rhythm.</div></div>
+      <div class="brand-lockup" onclick="go('Index')" title="Daynoura" aria-label="Daynoura home">
+        <b class="logo"><span class="logo-text">Daynoura </span><span class="logo-spark">✧</span></b>
+        <div class="brand-slogan">Light for your daily rhythm.</div>
+      </div>
       <button type="button" id="railToggleBtn" class="rail-toggle" onclick="toggleRail()" title="${railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-label="${railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}">${navIcon(railCollapsed ? 'Expand' : 'Collapse', 16)}</button>
     </div>` +
     `<button type="button" class="rail-search" onclick="findAll()" title="Search"><span class="nav-ico">${navIcon('Search', 17)}</span><span class="nav-lbl">Search</span></button>` +
@@ -1545,6 +1567,7 @@ function quick() {
       ]
         .map((v) => btn(`＋ ${esc(v)}`, `edit('${v}')`))
         .join('') +
+      btn('＋ Medicine &amp; Care', 'openMedicineEdit()') +
       btn('＋ Habit', 'habitEdit()') +
       '</div>'
   );
@@ -2180,6 +2203,677 @@ function drink(n) {
   if (day.water === db.water && n > 0) toast('Water goal reached!');
 }
 
+function isMedicineItem(x) {
+  return Boolean(x && x.kind === 'Self care' && String(x.unit || '').startsWith('med:'));
+}
+
+function medCategoryKey(x) {
+  return parseMedUnit(x?.unit).cat;
+}
+
+function parseTimeMinutes(hhmm) {
+  if (!safeTime(hhmm) || !hhmm) return null;
+  const [h, m] = String(hhmm).split(':').map(Number);
+  return h * 60 + m;
+}
+
+function evaluateMedState(item, k = date, now = new Date()) {
+  if (!item) return 'waiting';
+  const taken = (read(k).care || []).includes(item.id);
+  if (taken) return 'happy';
+  const sched = evaluateMedSchedule(item, k);
+  if (!sched.scheduled) return 'waiting';
+  const todayKey = today();
+  if (k < todayKey) return 'sad';
+  if (k > todayKey) return 'waiting';
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+  const schedMins = parseTimeMinutes(item.time);
+  if (schedMins !== null) {
+    if (nowMins < schedMins - 30) return 'waiting';
+    if (nowMins <= schedMins + 45) return 'due';
+    return 'sad';
+  }
+  return nowMins < 20 * 60 ? 'waiting' : 'sad';
+}
+
+function medStateCopy(item, state, k = date) {
+  const sched = evaluateMedSchedule(item, k);
+  const cat = getMedCategory(sched.cat);
+  const daysLabel = formatMedDaysSummary(sched.days);
+  const durLabel = sched.durationDays > 0 ? formatMedDurationSummary(sched.durationDays, sched.dayNum, sched.endDate) : '';
+  const todayKey = today();
+
+  if (state === 'happy') {
+    return {
+      short: 'Taken',
+      headline: `${item.name} taken`,
+      detail: [cat.shortLabel, daysLabel !== 'Every day' ? daysLabel : '', durLabel, item.time ? `Scheduled ${item.time}` : '', 'Happy & glowing today']
+        .filter(Boolean)
+        .join(' · '),
+      actionLabel: 'Taken ✓ · Undo',
+    };
+  }
+  if (sched.status === 'before_start') {
+    const startLabel = fmt(sched.startDate, { month: 'short', day: 'numeric' });
+    return {
+      short: `Starts ${startLabel}`,
+      headline: item.name,
+      detail: [cat.shortLabel, daysLabel, durLabel || 'Scheduled', `Starts ${startLabel}`].filter(Boolean).join(' · '),
+      actionLabel: 'Mark as taken',
+    };
+  }
+  if (sched.status === 'completed') {
+    const endLabel = sched.endDate ? fmt(sched.endDate, { month: 'short', day: 'numeric' }) : '';
+    return {
+      short: 'Course ended',
+      headline: `${item.name} · Course finished`,
+      detail: [cat.shortLabel, `${sched.durationDays}-day course`, endLabel ? `Ended ${endLabel}` : ''].filter(Boolean).join(' · '),
+      actionLabel: 'Log extra dose',
+    };
+  }
+  if (sched.status === 'off_day') {
+    const nextIso = nextMedScheduledDate(item, k);
+    const nextLabel = nextIso ? fmt(nextIso, { weekday: 'short', month: 'short', day: 'numeric' }) : '';
+    return {
+      short: 'Rest day',
+      headline: `${item.name} · Off today`,
+      detail: [cat.shortLabel, daysLabel, nextLabel ? `Next dose ${nextLabel}` : ''].filter(Boolean).join(' · '),
+      actionLabel: 'Log extra dose',
+    };
+  }
+  if (state === 'due') {
+    return {
+      short: item.time ? `Due ${item.time}` : 'Due now',
+      headline: item.time ? `Time for ${item.name}` : `${item.name} is due`,
+      detail: [cat.shortLabel, daysLabel !== 'Every day' ? daysLabel : '', durLabel, item.time ? `Window around ${item.time}` : '', item.tag]
+        .filter(Boolean)
+        .join(' · '),
+      actionLabel: 'Mark as taken',
+    };
+  }
+  if (state === 'sad') {
+    const isPast = k < todayKey;
+    return {
+      short: isPast ? 'Missed' : item.time ? `Late · ${item.time}` : 'Late',
+      headline: isPast ? `${item.name} was missed` : `${item.name} is waiting`,
+      detail: [
+        cat.shortLabel,
+        daysLabel !== 'Every day' ? daysLabel : '',
+        durLabel,
+        item.time ? `Scheduled ${item.time}` : 'Evening reminder',
+        isPast ? 'Missed that day' : 'Still untaken today',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      actionLabel: 'Take now',
+    };
+  }
+  return {
+    short: item.time ? `At ${item.time}` : 'Waiting',
+    headline: item.name,
+    detail: [cat.shortLabel, daysLabel !== 'Every day' ? daysLabel : '', durLabel, item.time ? `Scheduled ${item.time}` : 'Ready when you are', item.tag]
+      .filter(Boolean)
+      .join(' · '),
+    actionLabel: 'Mark as taken',
+  };
+}
+
+function medicineItems() {
+  return items('Self care')
+    .filter(isMedicineItem)
+    .sort((a, b) => (a.time || '99:99').localeCompare(b.time || '99:99') || a.name.localeCompare(b.name));
+}
+
+function pickFocusMedicineItem(list, k = date) {
+  if (!list.length) return null;
+  if (medFocusId) {
+    const found = list.find((x) => x.id === medFocusId);
+    if (found) return found;
+  }
+  const rank = { due: 0, sad: 1, waiting: 2, happy: 3 };
+  return [...list].sort((a, b) => {
+    const sa = evaluateMedSchedule(a, k).scheduled ? 0 : 1;
+    const sb = evaluateMedSchedule(b, k).scheduled ? 0 : 1;
+    if (sa !== sb) return sa - sb;
+    const ra = rank[evaluateMedState(a, k)] ?? 9;
+    const rb = rank[evaluateMedState(b, k)] ?? 9;
+    if (ra !== rb) return ra - rb;
+    return (a.time || '99:99').localeCompare(b.time || '99:99');
+  })[0];
+}
+
+function renderMedicineStage(focusItem, list, k = date, compact = false) {
+  if (!focusItem) {
+    return `<div class="med-stage med-stage-empty ${compact ? 'is-compact' : ''}" data-med-state="waiting">
+      <div class="med-mascot-pair" aria-hidden="true">
+        <div class="med-mascot" data-med-state="happy">${medicineMascotSvg('capsule', 'happy', compact ? 74 : 92)}</div>
+        <div class="med-mascot" data-med-state="waiting">${medicineMascotSvg('lotion', 'waiting', compact ? 64 : 80)}</div>
+      </div>
+      <div class="med-stage-copy">
+        <strong>Your animated care companions</strong>
+        <p class="dim">Pick capsule, lotion, syrup, drops, inhaler, patch, or vitamin with specific weekdays and course duration.</p>
+        <div class="med-stage-actions">
+          <button type="button" class="primary" onclick="openMedicineEdit()">${navIcon('Plus', 15)} Set up medicine / care</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  const id = safeId(focusItem.id);
+  const cat = getMedCategory(medCategoryKey(focusItem));
+  const state = evaluateMedState(focusItem, k);
+  const sched = evaluateMedSchedule(focusItem, k);
+  const copy = medStateCopy(focusItem, state, k);
+  const burstClass = medBurstId === id && state === 'happy' ? 'is-burst' : '';
+  const svgSize = compact ? 102 : 132;
+
+  return `<div class="med-stage ${compact ? 'is-compact' : ''} ${burstClass} ${!sched.scheduled && state !== 'happy' ? 'is-offday' : ''}" data-med-state="${state}" style="--med-tint:${cat.tint}">
+    <div class="med-stage-top">
+      <div class="med-mascot" data-med-state="${state}">${medicineMascotSvg(cat.key, state, svgSize)}</div>
+      <div class="med-stage-copy">
+        <div class="med-status-line">${esc(copy.short)}${focusItem.tag && state !== 'waiting' && state !== 'due' ? ` · ${esc(focusItem.tag)}` : ''}</div>
+        <strong class="med-stage-title">${esc(copy.headline)}</strong>
+        <p class="med-stage-sub dim">${esc(copy.detail)}</p>
+        ${focusItem.note && !compact ? `<p class="med-stage-note">${esc(focusItem.note)}</p>` : ''}
+        <div class="med-stage-actions">
+          <button type="button" class="${state === 'happy' ? 'mini med-undo-btn' : sched.scheduled ? 'primary med-take-btn' : 'mini med-take-btn'}" onclick="toggleMedicine('${id}')">${esc(copy.actionLabel)}</button>
+          <button type="button" class="mini" onclick="openMedicineEdit('${id}')" aria-label="Edit ${esc(focusItem.name)}">Edit</button>
+        </div>
+      </div>
+    </div>
+    ${
+      list.length > 1
+        ? `<div class="med-switcher" role="tablist" aria-label="Switch active medicine item">
+            ${list
+              .map((item) => {
+                const iid = safeId(item.id);
+                const st = evaluateMedState(item, k);
+                const isSched = evaluateMedSchedule(item, k).scheduled;
+                const active = iid === id;
+                return `<button type="button" class="med-switch-btn ${active ? 'is-active' : ''} ${!isSched && st !== 'happy' ? 'is-offday' : ''}" data-med-state="${st}" onclick="selectMedicineFocus('${iid}')" aria-selected="${active}">
+                  <span class="med-switch-dot" aria-hidden="true"></span>
+                  <span>${esc(item.name)}</span>
+                </button>`;
+              })
+              .join('')}
+          </div>`
+        : ''
+    }
+  </div>`;
+}
+
+function medicineRow(item, k = date, focusId = '') {
+  const id = safeId(item.id);
+  if (!id) return '';
+  const sched = evaluateMedSchedule(item, k);
+  const cat = getMedCategory(sched.cat);
+  const state = evaluateMedState(item, k);
+  const taken = state === 'happy';
+  const copy = medStateCopy(item, state, k);
+  const daysTxt = sched.days.length < 7 ? formatMedDaysSummary(sched.days) : '';
+  const durTxt = sched.durationDays > 0 ? formatMedDurationSummary(sched.durationDays, sched.dayNum, sched.endDate) : '';
+  const meta = [item.time, cat.shortLabel, daysTxt, durTxt, item.tag, copy.short].filter(Boolean).join(' · ');
+  const isFocused = id === focusId;
+
+  return `<div class="med-row ${isFocused ? 'is-focused' : ''} ${!sched.scheduled && !taken ? 'is-offday' : ''}" data-med-state="${state}">
+    <button type="button" class="med-row-check ${taken ? 'is-done' : ''}" onclick="toggleMedicine('${id}')" aria-label="${taken ? 'Undo' : 'Mark taken'}: ${esc(item.name)}" aria-pressed="${taken}">
+      ${taken ? navIcon('Check', 15) : ''}
+    </button>
+    <button type="button" class="med-row-main" onclick="selectMedicineFocus('${id}')">
+      <span class="med-row-icon" aria-hidden="true">${medicineMascotSvg(cat.key, state, 40)}</span>
+      <span class="med-row-copy">
+        <strong class="${taken ? 'done' : ''}">${esc(item.name)}</strong>
+        <small>${esc(meta)}</small>
+      </span>
+    </button>
+    <button type="button" class="plain med-row-edit" onclick="openMedicineEdit('${id}')" title="Edit ${esc(item.name)}" aria-label="Edit ${esc(item.name)}">⋯</button>
+  </div>`;
+}
+
+function medicineSummaryText(list, k = date) {
+  if (!list.length) return 'No items set up yet';
+  const scheduled = list.filter((x) => evaluateMedSchedule(x, k).scheduled);
+  const offCount = list.length - scheduled.length;
+  if (!scheduled.length) {
+    return `No doses scheduled · ${offCount} ${offCount === 1 ? 'item' : 'items'} on other days or completed`;
+  }
+  const takenCount = scheduled.filter((x) => evaluateMedState(x, k) === 'happy').length;
+  const dueCount = scheduled.filter((x) => evaluateMedState(x, k) === 'due').length;
+  const lateCount = scheduled.filter((x) => evaluateMedState(x, k) === 'sad').length;
+  const parts = [`${takenCount} of ${scheduled.length} taken`];
+  if (dueCount) parts.push(`${dueCount} due`);
+  if (lateCount) parts.push(`${lateCount} ${k < today() ? 'missed' : 'late'}`);
+  if (offCount) parts.push(`${offCount} off today`);
+  return parts.join(' · ');
+}
+
+function sortMedicineRowsForDate(list, k = date) {
+  return [...list].sort((a, b) => {
+    const sa = evaluateMedSchedule(a, k).scheduled ? 0 : 1;
+    const sb = evaluateMedSchedule(b, k).scheduled ? 0 : 1;
+    if (sa !== sb) return sa - sb;
+    return (a.time || '99:99').localeCompare(b.time || '99:99') || a.name.localeCompare(b.name);
+  });
+}
+
+function medicineCard() {
+  const list = sortMedicineRowsForDate(medicineItems(), date);
+  const focus = pickFocusMedicineItem(list, date);
+  const summary = medicineSummaryText(list, date);
+  return `<article class="med-card" id="medicineCard">
+    ${title('Medicine &amp; Care', `${btn('↗', "go('Medicine')", 'mini', 'Open Medicine & Care')}${btn('＋', 'openMedicineEdit()', 'mini', 'Add medicine or care')}`)}
+    <p class="med-summary dim">${esc(summary)}</p>
+    ${renderMedicineStage(focus, list, date, true)}
+    ${list.length ? `<div class="med-list">${list.map((x) => medicineRow(x, date, focus?.id || '')).join('')}</div>` : ''}
+  </article>`;
+}
+
+function medicinePage() {
+  const list = sortMedicineRowsForDate(medicineItems(), date);
+  const focus = pickFocusMedicineItem(list, date);
+  const summary = medicineSummaryText(list, date);
+  const scheduledToday = list.filter((x) => evaluateMedSchedule(x, date).scheduled);
+  const filtered = list.filter((x) => {
+    const st = evaluateMedState(x, date);
+    if (medFilter === 'taken') return st === 'happy';
+    if (medFilter === 'pending') return evaluateMedSchedule(x, date).scheduled && st !== 'happy';
+    return true;
+  });
+  const takenOnDay = (k) => {
+    const sched = list.filter((x) => evaluateMedSchedule(x, k).scheduled);
+    if (!sched.length) return { count: 0, total: 0 };
+    const care = read(k).care || [];
+    return { count: sched.filter((x) => care.includes(x.id)).length, total: sched.length };
+  };
+  const todayStats = takenOnDay(date);
+
+  return `${weekstrip()}<div class="med-page">
+    <div class="med-page-grid">
+      <article class="med-stage-card">
+        ${title('Medicine &amp; Care', btn('＋ Add item', 'openMedicineEdit()', 'primary mini'))}
+        <p class="med-summary dim">${esc(summary)}</p>
+        ${renderMedicineStage(focus, list, date, false)}
+      </article>
+
+      <article class="med-list-card">
+        ${title('Daily schedule', btn('＋ Add', 'openMedicineEdit()', 'mini'))}
+        ${
+          list.length
+            ? `<div class="med-filter-row" role="tablist" aria-label="Filter medicines">
+                ${[
+                  ['all', `All (${list.length})`],
+                  ['pending', `Due today (${scheduledToday.filter((x) => evaluateMedState(x, date) !== 'happy').length})`],
+                  ['taken', `Taken (${list.filter((x) => evaluateMedState(x, date) === 'happy').length})`],
+                ]
+                  .map(
+                    ([key, label]) =>
+                      `<button type="button" class="med-filter-btn ${medFilter === key ? 'is-on' : ''}" onclick="setMedFilter('${key}')" aria-selected="${medFilter === key}">${esc(label)}</button>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
+        ${
+          filtered.length
+            ? `<div class="med-list">${filtered.map((x) => medicineRow(x, date, focus?.id || '')).join('')}</div>`
+            : list.length
+              ? `<p class="dim" style="margin:14px 0 4px">Nothing under this filter. <button type="button" class="mini" onclick="setMedFilter('all')">Show all</button></p>`
+              : `<p class="dim" style="margin:8px 0 4px">Add capsules, lotions, syrups, drops, or vitamins with specific weekdays and duration.</p>`
+        }
+      </article>
+
+      <article class="med-history-card wide">
+        ${title('Care this week', `<small class="num">${todayStats.total ? `${todayStats.count} / ${todayStats.total} today` : list.length ? 'Rest day today' : 'No items yet'}</small>`)}
+        ${
+          list.length
+            ? `${chart((k) => {
+                const st = takenOnDay(k);
+                return [st.total ? pct(st.count, st.total) : 0, st.total ? st.count : '–'];
+              })}
+               <p class="dim med-history-note">Daily completions follow each item's selected weekdays and course duration (+10 XP per taken item).</p>`
+            : '<p class="dim" style="margin:6px 0">Your 7-day completion bars will light up here once you add your first Medicine &amp; Care item.</p>'
+        }
+      </article>
+    </div>
+  </div>`;
+}
+
+function selectMedicineFocus(rawId) {
+  const id = safeId(rawId);
+  if (!id) return;
+  medFocusId = id;
+  render();
+}
+
+function setMedFilter(filterKey) {
+  medFilter = ['all', 'pending', 'taken'].includes(filterKey) ? filterKey : 'all';
+  render();
+}
+
+function toggleMedicine(rawId) {
+  const id = safeId(rawId);
+  const x = id ? byId(id) : null;
+  if (!x || !isMedicineItem(x)) return;
+  const removing = day.care.includes(id);
+  day.care = removing ? day.care.filter((i) => i !== id) : [...day.care, id];
+  medFocusId = id;
+  if (medBurstTimer) {
+    clearTimeout(medBurstTimer);
+    medBurstTimer = null;
+  }
+  if (!removing) {
+    medBurstId = id;
+    medBurstTimer = setTimeout(() => {
+      medBurstId = '';
+      medBurstTimer = null;
+      document.querySelectorAll('.med-stage.is-burst').forEach((el) => el.classList.remove('is-burst'));
+    }, 1700);
+    toast(`+10 XP · ${x.name} taken!`);
+  } else if (currentUser) {
+    deleteRemoteSelfCareLog(id, date, currentUser.id).catch(() => {});
+  }
+  commit();
+}
+
+function readMedModalDays(formEl) {
+  const days = [];
+  formEl.querySelectorAll('.med-day-btn.is-selected').forEach((b) => {
+    const d = Number(b.dataset.medDay);
+    if (Number.isInteger(d) && d >= 0 && d <= 6) days.push(d);
+  });
+  return days.length ? days : [0, 1, 2, 3, 4, 5, 6];
+}
+
+function syncMedModalSchedule() {
+  const formEl = $('editor');
+  if (!formEl) return;
+  const unitInput = formEl.querySelector('input[name="unit"]');
+  const cat = getMedCategory(parseMedUnit(unitInput?.value || 'med:capsule').cat).key;
+  const days = readMedModalDays(formEl);
+  const durEl = formEl.querySelector('input[name="durationDays"]');
+  const rawDur = Math.round(Number(durEl?.value) || 0);
+  const dur = rawDur >= 1 ? Math.min(365, rawDur) : 0;
+  if (unitInput) unitInput.value = encodeMedUnit(cat, days, dur);
+
+  const daysLabelEl = $('medDaysSummary');
+  if (daysLabelEl) daysLabelEl.textContent = formatMedDaysSummary(days);
+
+  formEl.querySelectorAll('.med-day-preset').forEach((btnEl) => {
+    const p = btnEl.dataset.medDayPreset;
+    const isAll = days.length === 7;
+    const isWd = days.length === 5 && [1, 2, 3, 4, 5].every((d) => days.includes(d));
+    const isWe = days.length === 2 && days.includes(0) && days.includes(6);
+    btnEl.classList.toggle('is-on', (p === 'all' && isAll) || (p === 'weekdays' && isWd) || (p === 'weekends' && isWe));
+  });
+
+  formEl.querySelectorAll('.med-dur-chip').forEach((chipEl) => {
+    chipEl.classList.toggle('is-on', Number(chipEl.dataset.medDur) === dur);
+  });
+
+  const dateVal = formEl.querySelector('input[name="date"]')?.value || date;
+  const durPreview = $('medDurationPreview');
+  if (durPreview) {
+    if (!dur) {
+      durPreview.textContent = `Ongoing · Starting ${safeDate(dateVal) ? fmt(dateVal, { month: 'short', day: 'numeric', year: 'numeric' }) : dateVal}`;
+    } else if (safeDate(dateVal)) {
+      const endIso = addMedDaysIso(dateVal, dur - 1);
+      durPreview.textContent = `${dur} ${dur === 1 ? 'day' : 'days'} · ${fmt(dateVal, { month: 'short', day: 'numeric' })} – ${fmt(endIso, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+    } else {
+      durPreview.textContent = `${dur} ${dur === 1 ? 'day' : 'days'}`;
+    }
+  }
+}
+
+function toggleMedModalDay(dayIndex) {
+  const formEl = $('editor');
+  if (!formEl) return;
+  const target = formEl.querySelector(`.med-day-btn[data-med-day="${Number(dayIndex)}"]`);
+  if (!target) return;
+  const selected = formEl.querySelectorAll('.med-day-btn.is-selected');
+  if (target.classList.contains('is-selected') && selected.length <= 1) {
+    toast('Select at least one day');
+    return;
+  }
+  const on = !target.classList.contains('is-selected');
+  target.classList.toggle('is-selected', on);
+  target.setAttribute('aria-pressed', String(on));
+  syncMedModalSchedule();
+}
+
+function setMedModalDaysPreset(presetKey) {
+  const formEl = $('editor');
+  if (!formEl) return;
+  const targetSet =
+    presetKey === 'weekdays' ? new Set([1, 2, 3, 4, 5]) : presetKey === 'weekends' ? new Set([0, 6]) : new Set([0, 1, 2, 3, 4, 5, 6]);
+  formEl.querySelectorAll('.med-day-btn').forEach((btnEl) => {
+    const on = targetSet.has(Number(btnEl.dataset.medDay));
+    btnEl.classList.toggle('is-selected', on);
+    btnEl.setAttribute('aria-pressed', String(on));
+  });
+  syncMedModalSchedule();
+}
+
+function setMedModalDuration(days) {
+  const formEl = $('editor');
+  if (!formEl) return;
+  const durEl = formEl.querySelector('input[name="durationDays"]');
+  const dur = Math.max(0, Math.min(365, Math.round(Number(days) || 0)));
+  if (durEl) durEl.value = dur > 0 ? String(dur) : '';
+  syncMedModalSchedule();
+}
+
+function pickMedModalCat(catKey) {
+  const cat = getMedCategory(catKey);
+  const formEl = $('editor');
+  if (!formEl) return;
+  const unitInput = formEl.querySelector('input[name="unit"]');
+  const prevParsed = parseMedUnit(unitInput?.value || 'med:capsule');
+  const prevCat = getMedCategory(prevParsed.cat);
+  if (unitInput) unitInput.value = encodeMedUnit(cat.key, readMedModalDays(formEl), prevParsed.durationDays);
+
+  const tagInput = formEl.querySelector('input[name="tag"]');
+  if (tagInput) {
+    const curTag = String(tagInput.value || '').trim();
+    if (!curTag || (prevCat && curTag === prevCat.defaultDosage)) {
+      tagInput.value = cat.defaultDosage;
+    }
+  }
+
+  formEl.querySelectorAll('.med-cat-btn').forEach((b) => {
+    const on = b.dataset.medCat === cat.key;
+    b.classList.toggle('is-selected', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+
+  const preview = $('medModalPreview');
+  if (preview) {
+    preview.innerHTML = `<div class="med-mascot" data-med-state="happy">${medicineMascotSvg(cat.key, 'happy', 66)}</div>
+      <div class="med-modal-preview-copy">
+        <strong>${esc(cat.label)}</strong>
+        <span>${esc(cat.desc)} · Happy &amp; sparkling when taken, sad if missed</span>
+      </div>`;
+  }
+}
+
+function applyMedPreset(idx) {
+  const preset = MED_PRESETS[Number(idx)];
+  if (!preset) return;
+  const formEl = $('editor');
+  if (!formEl) return;
+  const nameEl = formEl.querySelector('input[name="name"]');
+  const timeEl = formEl.querySelector('input[name="time"]');
+  const tagEl = formEl.querySelector('input[name="tag"]');
+  if (nameEl) nameEl.value = preset.name;
+  if (timeEl) timeEl.value = preset.time;
+  if (tagEl) tagEl.value = preset.tag;
+  const targetDays = new Set(Array.isArray(preset.days) ? preset.days : [0, 1, 2, 3, 4, 5, 6]);
+  formEl.querySelectorAll('.med-day-btn').forEach((btnEl) => {
+    const on = targetDays.has(Number(btnEl.dataset.medDay));
+    btnEl.classList.toggle('is-selected', on);
+    btnEl.setAttribute('aria-pressed', String(on));
+  });
+  setMedModalDuration(preset.durationDays || 0);
+  pickMedModalCat(preset.cat);
+}
+
+function openMedicineEdit(rawId = '', defaultCat = '') {
+  const id = rawId ? safeId(rawId) : '';
+  const existing = id ? byId(id) : null;
+  const x = existing && isMedicineItem(existing)
+    ? existing
+    : {
+        name: '',
+        date,
+        time: '',
+        note: '',
+        value: 0,
+        target: 100,
+        unit: `med:${getMedCategory(defaultCat || 'capsule').key}`,
+        tag: '',
+        rate: 20,
+      };
+  const parsed = parseMedUnit(x.unit);
+  const cat = getMedCategory(parsed.cat);
+  const initialTag = x.tag || (existing ? '' : cat.defaultDosage);
+  const startDate = safeDate(x.date) ? x.date : date;
+  const dur = parsed.durationDays;
+
+  const presetHtml = existing
+    ? ''
+    : `<div class="med-presets" aria-label="Quick medicine presets">
+        <small>Quick presets</small>
+        <div class="med-preset-chips">
+          ${MED_PRESETS.map((p, idx) => `<button type="button" class="med-preset-btn" onclick="applyMedPreset(${idx})">${esc(p.name)}</button>`).join('')}
+        </div>
+      </div>`;
+
+  const catGridHtml = `<div class="med-cat-section">
+    <span class="med-field-label">Select medicine / care type</span>
+    <div class="med-cat-grid" role="group" aria-label="Medicine or care category">
+      ${MED_CATEGORIES.map((c) => {
+        const selected = c.key === cat.key;
+        return `<button type="button" class="med-cat-btn ${selected ? 'is-selected' : ''}" data-med-cat="${esc(c.key)}" aria-pressed="${selected}" onclick="pickMedModalCat('${esc(c.key)}')">
+          <span class="med-cat-ico">${medicineMascotSvg(c.key, 'waiting', 44)}</span>
+          <span class="med-cat-lbl">${esc(c.shortLabel)}</span>
+        </button>`;
+      }).join('')}
+    </div>
+  </div>`;
+
+  const daysSectionHtml = `<div class="med-days-section">
+    <div class="med-section-head">
+      <span class="med-field-label">Days of the week</span>
+      <span class="med-section-meta" id="medDaysSummary">${esc(formatMedDaysSummary(parsed.days))}</span>
+    </div>
+    <div class="med-day-presets">
+      ${[
+        ['all', 'Every day'],
+        ['weekdays', 'Weekdays'],
+        ['weekends', 'Weekends'],
+      ]
+        .map(([k, lbl]) => {
+          const isAll = parsed.days.length === 7;
+          const isWd = parsed.days.length === 5 && [1, 2, 3, 4, 5].every((d) => parsed.days.includes(d));
+          const isWe = parsed.days.length === 2 && parsed.days.includes(0) && parsed.days.includes(6);
+          const on = (k === 'all' && isAll) || (k === 'weekdays' && isWd) || (k === 'weekends' && isWe);
+          return `<button type="button" class="med-day-preset ${on ? 'is-on' : ''}" data-med-day-preset="${k}" onclick="setMedModalDaysPreset('${k}')">${lbl}</button>`;
+        })
+        .join('')}
+    </div>
+    <div class="med-day-grid" role="group" aria-label="Select days of the week">
+      ${WEEKDAY_ORDER.map((dow) => {
+        const on = parsed.days.includes(dow);
+        return `<button type="button" class="med-day-btn ${on ? 'is-selected' : ''}" data-med-day="${dow}" aria-pressed="${on}" onclick="toggleMedModalDay(${dow})">${esc(WEEKDAY_SHORT[dow])}</button>`;
+      }).join('')}
+    </div>
+  </div>`;
+
+  const durationSectionHtml = `<div class="med-duration-section">
+    <div class="med-section-head">
+      <span class="med-field-label">Duration &amp; start date</span>
+      <span class="med-section-meta" id="medDurationPreview"></span>
+    </div>
+    <div class="med-dur-chips">
+      ${[
+        [0, 'Ongoing'],
+        [3, '3d'],
+        [5, '5d'],
+        [7, '7d'],
+        [10, '10d'],
+        [14, '14d'],
+        [30, '30d'],
+      ]
+        .map(
+          ([dVal, lbl]) =>
+            `<button type="button" class="med-dur-chip ${dur === dVal ? 'is-on' : ''}" data-med-dur="${dVal}" onclick="setMedModalDuration(${dVal})">${lbl}</button>`
+        )
+        .join('')}
+    </div>
+    <div class="med-form-row">
+      <label>Start date<input name="date" type="date" value="${esc(startDate)}" required min="1000-01-01" max="9999-12-31" oninput="syncMedModalSchedule()"></label>
+      <label>Duration (days)<input name="durationDays" type="number" min="0" max="365" step="1" value="${dur > 0 ? dur : ''}" placeholder="Ongoing (0 = no end)" oninput="syncMedModalSchedule()"></label>
+    </div>
+  </div>`;
+
+  const previewBanner = `<div class="med-modal-preview" id="medModalPreview">
+    <div class="med-mascot" data-med-state="happy">${medicineMascotSvg(cat.key, 'happy', 66)}</div>
+    <div class="med-modal-preview-copy">
+      <strong>${esc(cat.label)}</strong>
+      <span>${esc(cat.desc)} · Happy &amp; sparkling when taken, sad if missed</span>
+    </div>
+  </div>`;
+
+  form(
+    existing ? 'Edit medicine / care' : 'Add medicine / care',
+    previewBanner +
+      presetHtml +
+      catGridHtml +
+      `<input type="hidden" name="unit" value="${esc(encodeMedUnit(cat.key, parsed.days, dur))}">` +
+      field('name', 'Name', x.name, 'text', 'required maxlength="120" placeholder="e.g. Morning Vitamin D3"') +
+      daysSectionHtml +
+      durationSectionHtml +
+      `<div class="med-form-row">
+        ${field('time', 'Scheduled time (optional)', x.time || '', 'time', '')}
+        ${field('tag', 'Dosage / note', initialTag, 'text', 'maxlength="120" placeholder="e.g. 1 capsule · With food"')}
+      </div>` +
+      `<small class="dim med-time-hint">Mascot waits on rest days, nudges near scheduled time on active days, sparks when taken, and looks sad if late.</small>` +
+      area('note', 'Care instructions (optional)', x.note || '', 2),
+    (a) => {
+      const unitInfo = parseMedUnit(a.unit || '');
+      const chosenCat = unitInfo.cat;
+      const chosenDays = unitInfo.days;
+      const chosenDur =
+        a.durationDays === '' || a.durationDays == null
+          ? 0
+          : Math.max(0, Math.min(365, Math.round(Number(a.durationDays) || 0)));
+      const cleanDate = safeDate(a.date) ? String(a.date) : startDate;
+      const cleanTime = safeTime(a.time) ? String(a.time || '') : '';
+      const encodedUnit = encodeMedUnit(chosenCat, chosenDays, chosenDur);
+      const o = {
+        ...x,
+        id: existing?.id || uid(),
+        kind: 'Self care',
+        name: String(a.name || '').trim().slice(0, 120),
+        date: cleanDate,
+        time: cleanTime,
+        tag: String(a.tag || '').trim().slice(0, 120),
+        unit: encodedUnit,
+        note: String(a.note || '').slice(0, 4000),
+        checked: false,
+        target: 100,
+        value: 0,
+        rate: 20,
+      };
+      if (existing) Object.assign(existing, o);
+      else db.items.push(o);
+      medFocusId = o.id;
+      toast('Saved · Medicine & Care');
+    },
+    existing ? btn('Delete', `removeItem('${safeId(existing.id)}')`, 'mini') : ''
+  );
+  syncMedModalSchedule();
+}
+
 function chart(fn, k = date) {
   return `<div class="chart">${week(k)
     .map((a) => {
@@ -2481,10 +3175,11 @@ function setMood(i) {
 }
 
 function balance() {
+  const activeCareCount = items('Self care').filter((x) => !isMedicineItem(x) || evaluateMedSchedule(x, date).scheduled).length;
   const arr = [
     ['Tasks', pct(complete(tasks(date)), tasks(date).length)],
     ['Habits', pct(num(date), hab(date).length)],
-    ['Self care', pct(day.care.length, items('Self care').length)],
+    ['Self care', pct(Math.min(day.care.length, activeCareCount), activeCareCount)],
   ];
   const n = Math.round(arr.reduce((a, b) => a + b[1], 0) / 3);
   return `<article>${title('Life balance')}<div class="flex"><svg width="135" viewBox="0 0 140 140">${arr
@@ -3193,6 +3888,7 @@ function pages() {
         grid(
           habits() +
             water() +
+            medicineCard() +
             taskCard() +
             card('Goals', items('Goals'), 'My goals') +
             mood() +
@@ -3205,11 +3901,13 @@ function pages() {
             sleep() +
             orchard() +
             breathe() +
-            card('Self care', items('Self care')) +
+            card('Self care', items('Self care').filter((x) => !isMedicineItem(x))) +
             journal() +
             card('Meals', onDate('Meals'))
         )
       );
+    case 'Medicine':
+      return medicinePage();
     case 'Index':
       return intro() + wheel();
     case 'Dreams':
@@ -3263,6 +3961,8 @@ function pages() {
     case 'Meals':
     case 'Workouts':
       return weekstrip() + card(view, onDate(view));
+    case 'Self care':
+      return card('Self care', items('Self care').filter((x) => !isMedicineItem(x)).sort((a, b) => a.date.localeCompare(b.date)));
     default: {
       const sk = sanitizeItemKind(view);
       return card(sk || 'Tasks', items(sk || 'Tasks').sort((a, b) => a.date.localeCompare(b.date)));
@@ -3620,14 +4320,35 @@ function reminders() {
       startArt();
     }
   }
+  const minKey = `${now.getHours()}:${now.getMinutes()}`;
+  if (minKey !== seenMinute) {
+    seenMinute = minKey;
+    const isTyping = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+    const modalOpen = Boolean($('modal')?.open);
+    if (!isTyping && !modalOpen && (view === 'Today' || view === 'Medicine') && date === today() && medicineItems().length) {
+      const cardEl = $('medicineCard');
+      if (view === 'Today' && cardEl) {
+        cardEl.outerHTML = medicineCard();
+      } else if (view === 'Medicine') {
+        render();
+      }
+    }
+  }
   const due = db.items.filter((x) => {
+    if (isMedicineItem(x)) return false;
     const t = Date.parse(`${x.date}T${x.time}`);
     return !x.checked && x.time && t > lastStamp && t <= stamp && t >= stamp - 3600000;
   });
+  const medDue = medicineItems().filter((x) => {
+    if (!x.time || !evaluateMedSchedule(x, today()).scheduled || (read(today()).care || []).includes(x.id)) return false;
+    const t = Date.parse(`${today()}T${x.time}`);
+    return t > lastStamp && t <= stamp && t >= stamp - 3600000;
+  });
+  const allDue = [...due, ...medDue];
   lastStamp = stamp;
-  if (due.length) {
+  if (allDue.length) {
     $('remind').hidden = false;
-    $('remindText').textContent = due.map((x) => `${x.time} · ${x.name}`).join('   /   ');
+    $('remindText').textContent = allDue.map((x) => `${x.time} · ${x.name}`).join('   /   ');
   }
 }
 setInterval(reminders, 10000);
@@ -3641,7 +4362,13 @@ function searchAll(q = '') {
     return [x.memory, x.note, x.grateful].some((t) => t && t.toLowerCase().includes(s));
   });
   $('results').innerHTML =
-    a.map((x) => `<p>${btn(esc(x.name), `edit('${sanitizeItemKind(x.kind)}','${safeId(x.id)}')`)} <small>${esc(x.kind)} · ${esc(x.date)}</small></p>`).join('') +
+    a
+      .map((x) =>
+        isMedicineItem(x)
+          ? `<p>${btn(esc(x.name), `openMedicineEdit('${safeId(x.id)}')`)} <small>Medicine · ${esc(getMedCategory(medCategoryKey(x)).shortLabel)}</small></p>`
+          : `<p>${btn(esc(x.name), `edit('${sanitizeItemKind(x.kind)}','${safeId(x.id)}')`)} <small>${esc(x.kind)} · ${esc(x.date)}</small></p>`
+      )
+      .join('') +
       j.map((k) => `<p>${btn(`Journal · ${esc(k)}`, `go('Journal','${k}')`)}</p>`).join('') || '<p>No entries found</p>';
 }
 
@@ -4225,6 +4952,16 @@ Object.assign(window, {
   toggleHabitTimer,
   completeHabitFromTimer,
   drink,
+  openMedicineEdit,
+  toggleMedicine,
+  selectMedicineFocus,
+  setMedFilter,
+  pickMedModalCat,
+  applyMedPreset,
+  toggleMedModalDay,
+  setMedModalDaysPreset,
+  setMedModalDuration,
+  syncMedModalSchedule,
   rest,
   updateJournalNote,
   saveJournalClick,

@@ -22,6 +22,16 @@ import {
   hasMeaningfulPlannerData,
   resolveLastWriteWins,
 } from '../src/lib/migration.js';
+import {
+  MED_CATEGORIES,
+  MED_PRESETS,
+  encodeMedUnit,
+  evaluateMedSchedule,
+  formatMedDaysSummary,
+  nextMedScheduledDate,
+  parseMedUnit,
+  medicineMascotSvg,
+} from '../src/lib/visuals.js';
 
 test('XSS escaping neutralizes HTML, attributes, and script payloads', () => {
   const payload = `</textarea><script>alert("xss")</script>'&`;
@@ -263,13 +273,170 @@ test('Service worker exists, caches static shell only, and is registered once af
   assert.equal(htmlRegs.length + mainRegs.length, 1, 'Expected exactly one service worker registration');
 });
 
-test('Digital Asset Links uses template only and does not ship invalid placeholder assetlinks.json', () => {
+test('Digital Asset Links template and production assetlinks.json (when present) are valid for app.daynoura.planner', () => {
   const templatePath = path.join(process.cwd(), 'public', '.well-known', 'assetlinks.template.json');
   assert.equal(fs.existsSync(templatePath), true);
   const template = JSON.parse(fs.readFileSync(templatePath, 'utf8'));
   assert.equal(template[0]?.target?.package_name, 'app.daynoura.planner');
 
   const prodAssetLinksPath = path.join(process.cwd(), 'public', '.well-known', 'assetlinks.json');
-  assert.equal(fs.existsSync(prodAssetLinksPath), false);
+  if (fs.existsSync(prodAssetLinksPath)) {
+    const prod = JSON.parse(fs.readFileSync(prodAssetLinksPath, 'utf8'));
+    assert.ok(Array.isArray(prod) && prod.length >= 1);
+    assert.equal(prod[0]?.target?.namespace, 'android_app');
+    assert.equal(prod[0]?.target?.package_name, 'app.daynoura.planner');
+    assert.ok(prod[0]?.relation?.includes('delegate_permission/common.handle_all_urls'));
+    const fps = prod[0]?.target?.sha256_cert_fingerprints;
+    assert.ok(Array.isArray(fps) && fps.length >= 1);
+    for (const fp of fps) {
+      assert.match(fp, /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/, `Invalid SHA-256 fingerprint format: ${fp}`);
+    }
+  }
 });
+
+test('Medicine & Care items validate cleanly and round-trip via existing Supabase planner tables', () => {
+  const sample = createDefaultPlannerState();
+  sample.days['2026-03-15'] = {
+    done: {},
+    water: 2,
+    sleep: 8,
+    note: '',
+    memory: '',
+    grateful: '',
+    mood: 3,
+    care: ['med1'],
+  };
+  sample.items.push(
+    {
+      id: 'med1',
+      kind: 'Self care',
+      name: 'Morning Vitamin Capsule',
+      date: '2026-03-15',
+      time: '08:30',
+      checked: false,
+      note: 'Take with breakfast',
+      tag: '1 capsule',
+      unit: 'med:capsule',
+      target: 100,
+      value: 0,
+      rate: 20,
+    },
+    {
+      id: 'med2',
+      kind: 'Self care',
+      name: 'Night Face Lotion',
+      date: '2026-03-15',
+      time: '21:30',
+      checked: false,
+      note: '',
+      tag: 'Apply thin layer',
+      unit: 'med:lotion',
+      target: 100,
+      value: 0,
+      rate: 20,
+    }
+  );
+
+  assert.equal(validatePlannerData(sample), true);
+
+  const bundle = buildSupabaseRecordsFromState(sample, '2026-03-15T10:00:00.000Z');
+  assert.equal(bundle.plannerItems.length, 2);
+  assert.equal(bundle.plannerItems[0].unit, 'med:capsule');
+  assert.equal(bundle.plannerItems[1].unit, 'med:lotion');
+  assert.equal(bundle.selfCareLogs.length, 1);
+
+  const restored = buildStateFromSupabaseRows({
+    plannerItems: bundle.plannerItems,
+    selfCareLogs: bundle.selfCareLogs,
+  });
+
+  const restoredMed1 = restored.items.find((x) => x.id === 'med1');
+  const restoredMed2 = restored.items.find((x) => x.id === 'med2');
+  assert.equal(restoredMed1?.unit, 'med:capsule');
+  assert.equal(restoredMed1?.time, '08:30');
+  assert.equal(restoredMed2?.unit, 'med:lotion');
+  assert.deepEqual(restored.days['2026-03-15'].care, ['med1']);
+});
+
+test('All 8 Medicine & Care categories render animated happy/waiting/due/sad SVG mascots', () => {
+  assert.equal(MED_CATEGORIES.length, 8);
+  assert.ok(MED_PRESETS.length >= 4);
+
+  for (const cat of MED_CATEGORIES) {
+    for (const state of ['happy', 'waiting', 'due', 'sad']) {
+      const markup = medicineMascotSvg(cat.key, state, 120);
+      assert.ok(markup.includes('<svg'), `Expected SVG for ${cat.key}:${state}`);
+      assert.ok(markup.includes('med-body'), `Expected .med-body for ${cat.key}:${state}`);
+      if (state === 'happy') {
+        assert.ok(markup.includes('med-sparks'), `Expected happy sparks for ${cat.key}`);
+      } else {
+        assert.ok(!markup.includes('class="med-sparks"'), `Did not expect sparks when ${state} for ${cat.key}`);
+      }
+      if (state === 'sad') {
+        assert.ok(markup.includes('med-tear'), `Expected sad tear for ${cat.key}`);
+      }
+    }
+  }
+});
+
+test('Medicine & Care weekday and duration scheduling encodes under 40 chars and evaluates course boundaries', () => {
+  assert.equal(encodeMedUnit('capsule', [0, 1, 2, 3, 4, 5, 6], 0), 'med:capsule');
+
+  const mwf7 = encodeMedUnit('inhaler', [1, 3, 5], 7);
+  assert.equal(mwf7, 'med:inhaler:135:7d');
+  assert.ok(mwf7.length <= 40);
+
+  const longest = encodeMedUnit('inhaler', [0, 1, 2, 3, 4, 5, 6], 365);
+  assert.ok(longest.length <= 40);
+
+  const parsed = parseMedUnit(mwf7);
+  assert.equal(parsed.cat, 'inhaler');
+  assert.deepEqual(parsed.days, [1, 3, 5]);
+  assert.equal(parsed.durationDays, 7);
+
+  assert.equal(formatMedDaysSummary([0, 1, 2, 3, 4, 5, 6]), 'Every day');
+  assert.equal(formatMedDaysSummary([1, 2, 3, 4, 5]), 'Weekdays');
+  assert.equal(formatMedDaysSummary([0, 6]), 'Weekends');
+  assert.equal(formatMedDaysSummary([1, 3, 5]), 'Mon, Wed, Fri');
+
+  // Start Monday Dec 28, 2026 for 7 days (ends Sunday Jan 3, 2027), Mon/Wed/Fri only
+  const med = { id: 'm1', kind: 'Self care', name: 'Inhaler', date: '2026-12-28', unit: mwf7 };
+  assert.equal(evaluateMedSchedule(med, '2026-12-27').status, 'before_start');
+  const mon = evaluateMedSchedule(med, '2026-12-28');
+  assert.equal(mon.status, 'active');
+  assert.equal(mon.scheduled, true);
+  assert.equal(mon.dayNum, 1);
+
+  const tue = evaluateMedSchedule(med, '2026-12-29');
+  assert.equal(tue.status, 'off_day');
+  assert.equal(tue.scheduled, false);
+  assert.equal(nextMedScheduledDate(med, '2026-12-29'), '2026-12-30'); // Wednesday
+
+  const jan4 = evaluateMedSchedule(med, '2027-01-04');
+  assert.equal(jan4.status, 'completed');
+  assert.equal(jan4.scheduled, false);
+  assert.equal(nextMedScheduledDate(med, '2027-01-04'), '');
+
+  // Verify Supabase round-trip preserves weekday + duration encoding cleanly
+  const st = createDefaultPlannerState();
+  st.items.push({
+    id: 'm1',
+    kind: 'Self care',
+    name: 'Inhaler',
+    date: '2026-12-28',
+    time: '08:00',
+    checked: false,
+    note: '',
+    tag: '2 puffs',
+    unit: mwf7,
+    target: 100,
+    value: 0,
+    rate: 20,
+  });
+  const bundle = buildSupabaseRecordsFromState(st, '2026-12-28T08:00:00.000Z');
+  const restored = buildStateFromSupabaseRows({ plannerItems: bundle.plannerItems });
+  assert.equal(restored.items.find((x) => x.id === 'm1')?.unit, mwf7);
+});
+
+
 

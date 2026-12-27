@@ -44,6 +44,7 @@ import {
 } from './lib/idb.js';
 import {
   LEGACY_STORAGE_KEY,
+  applyDefaultCocoaLightIfUnset,
   createDefaultPlannerState,
   emptyDay,
   hasMeaningfulPlannerData,
@@ -131,6 +132,49 @@ const acc = [
   '#beafff',
 ];
 const hues = [304, 136, 261, 34, 10, 225, 80, 202, 334, 25, 213, 244];
+const DARK_THEME_INDICES = new Set([0, 5, 11]); // Midnight Bloom, Midnight Gold, Twilight (Cocoa is Light by default)
+const LIGHT_ACCENT_STRENGTH = [56, 78, 76, 76, 78, 54, 76, 80, 76, 72, 72, 56];
+const THEME_CHOSEN_KEY = 'daynoura-theme-chosen';
+
+function hslToHex(h, s, l) {
+  const sNorm = s / 100;
+  const lNorm = l / 100;
+  const a = sNorm * Math.min(lNorm, 1 - lNorm);
+  const f = (n) => {
+    const k = (n + h / 30) % 12;
+    const color = lNorm - a * Math.max(Math.min(k - 3, 9 - k, 1), -1);
+    return Math.round(255 * color)
+      .toString(16)
+      .padStart(2, '0');
+  };
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
+
+function themeSwatchStyle(i) {
+  const h = hues[i] ?? hues[9];
+  const naturalDark = DARK_THEME_INDICES.has(i);
+  const canvasHex = hslToHex(h, 28, naturalDark ? 15 : 94);
+  return `background:linear-gradient(115deg,${canvasHex} 0 44%,${acc[i]} 44% 100%)`;
+}
+
+function hasBrowserThemeChosen() {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(THEME_CHOSEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markThemeChosen(userId = null) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(THEME_CHOSEN_KEY, '1');
+  } catch {
+    // Ignore storage errors
+  }
+  if (userId) {
+    setMeta(`themeChosen:${userId}`, '1').catch(() => {});
+  }
+}
 
 const groups = {
   Planner: ['Today', 'Index', 'Year', 'Month', 'Week', 'Daily plan', 'Important dates'],
@@ -170,6 +214,7 @@ let medFocusId = '';
 let medFilter = 'all';
 let medBurstId = '';
 let medBurstTimer = null;
+let setupThemeTouched = false;
 let seenMinute = `${new Date().getHours()}:${new Date().getMinutes()}`;
 let railCollapsed = false;
 let deferredInstallPrompt = null;
@@ -454,23 +499,26 @@ function streak(h, k = date) {
 
 function theme() {
   const active = view === 'Setup' && setupDraft ? setupDraft : db;
-  const z = active.dark;
-  const h = hues[active.theme] ?? hues[11];
-  const a = acc[active.theme] ?? acc[11];
+  const z = Boolean(active.dark);
+  const idx = Number.isInteger(active.theme) && active.theme >= 0 && active.theme < hues.length ? active.theme : 9;
+  const h = hues[idx];
+  const a = acc[idx];
+  const lightStrength = LIGHT_ACCENT_STRENGTH[idx] ?? 74;
   const s = document.body.style;
   for (const [k, v] of Object.entries({
     bg: `hsl(${h} 28% ${z ? 11 : 95}%)`,
     card: `hsl(${h} 23% ${z ? 17 : 99}%)`,
-    ink: z ? '#faf5fc' : '#312c39',
-    accent: z ? `color-mix(in srgb,${a} 64%,white)` : `color-mix(in srgb,${a} 75%,black)`,
+    ink: `hsl(${h} ${z ? '30% 96%' : '20% 19%'})`,
+    accent: z ? `color-mix(in srgb,${a} 66%,white)` : `color-mix(in srgb,${a} ${lightStrength}%,black)`,
   })) {
     s.setProperty(`--${k}`, v);
   }
   s.colorScheme = z ? 'dark' : 'light';
+  document.body.classList.toggle('dark-mode', z);
   document.body.classList.toggle('still', !active.motion);
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute('content', z ? '#171930' : '#f1eff6');
+    metaTheme.setAttribute('content', hslToHex(h, 28, z ? 11 : 95));
   }
 }
 
@@ -740,6 +788,7 @@ function render() {
 
 function toggleDark() {
   db.dark = !db.dark;
+  markThemeChosen(currentUser?.id || null);
   commit();
 }
 
@@ -1100,6 +1149,7 @@ async function enterGuestMode() {
   if (legacy) db = legacy;
   else if (cached?.data && validatePlannerData(cached.data)) db = cached.data;
   else db = createDefaultPlannerState();
+  applyDefaultCocoaLightIfUnset(db, hasBrowserThemeChosen());
   view = db.launch ? 'Index' : 'Today';
   render();
 }
@@ -1114,12 +1164,14 @@ async function handleAuthenticatedSession(session) {
   const localRec = await loadLocalState(scope);
   let baseState = localRec?.data && validatePlannerData(localRec.data) ? localRec.data : createDefaultPlannerState();
   let hasRemoteData = false;
+  let remoteSettings = null;
 
   try {
     userProfile = await fetchOwnProfile(currentUser.id);
     if (isOnline()) {
       const pulled = await pullFullStateFromSupabase(currentUser.id, baseState, localRec?.updatedAt || null);
       hasRemoteData = Boolean(pulled.hasRemoteData);
+      remoteSettings = pulled.remoteSettings || null;
       if (pulled.state && validatePlannerData(pulled.state)) {
         baseState = pulled.state;
         await saveLocalState(scope, baseState, pulled.remoteUpdatedAt || new Date().toISOString());
@@ -1134,6 +1186,19 @@ async function handleAuthenticatedSession(session) {
   }
 
   db = baseState;
+  const userMetaChosen = (await getMeta(`themeChosen:${currentUser.id}`)) === '1';
+  const chosen = hasBrowserThemeChosen() || userMetaChosen;
+  applyDefaultCocoaLightIfUnset(db, chosen, remoteSettings);
+  if (db.theme !== 11 || db.dark !== true) {
+    if (
+      remoteSettings &&
+      ((Number.isInteger(remoteSettings.theme) && remoteSettings.theme !== 11) ||
+        (typeof remoteSettings.dark_mode === 'boolean' && remoteSettings.dark_mode !== true))
+    ) {
+      markThemeChosen(currentUser.id);
+    }
+  }
+
   const pendingName = await getMeta(`pendingName:${currentUser.id}`);
   if (!String(db.name || '').trim()) {
     const resolvedName = pendingName || greetingName();
@@ -1567,7 +1632,7 @@ function quick() {
       ]
         .map((v) => btn(`＋ ${esc(v)}`, `edit('${v}')`))
         .join('') +
-      btn('＋ Medicine &amp; Care', 'openMedicineEdit()') +
+      btn('＋ Medicine', 'openMedicineEdit()') +
       btn('＋ Habit', 'habitEdit()') +
       '</div>'
   );
@@ -2350,10 +2415,10 @@ function renderMedicineStage(focusItem, list, k = date, compact = false) {
         <div class="med-mascot" data-med-state="waiting">${medicineMascotSvg('lotion', 'waiting', compact ? 64 : 80)}</div>
       </div>
       <div class="med-stage-copy">
-        <strong>Your animated care companions</strong>
+        <strong>Your animated medicine companions</strong>
         <p class="dim">Pick capsule, lotion, syrup, drops, inhaler, patch, or vitamin with specific weekdays and course duration.</p>
         <div class="med-stage-actions">
-          <button type="button" class="primary" onclick="openMedicineEdit()">${navIcon('Plus', 15)} Set up medicine / care</button>
+          <button type="button" class="primary" onclick="openMedicineEdit()">${navIcon('Plus', 15)} Set up medicine</button>
         </div>
       </div>
     </div>`;
@@ -2461,7 +2526,7 @@ function medicineCard() {
   const focus = pickFocusMedicineItem(list, date);
   const summary = medicineSummaryText(list, date);
   return `<article class="med-card" id="medicineCard">
-    ${title('Medicine &amp; Care', `${btn('↗', "go('Medicine')", 'mini', 'Open Medicine & Care')}${btn('＋', 'openMedicineEdit()', 'mini', 'Add medicine or care')}`)}
+    ${title('Medicine', `<div class="med-card-actions">${btn('＋', 'openMedicineEdit()', 'mini', 'Add medicine')}${btn('↗', "go('Medicine')", 'mini', 'Open Medicine')}</div>`)}
     <p class="med-summary dim">${esc(summary)}</p>
     ${renderMedicineStage(focus, list, date, true)}
     ${list.length ? `<div class="med-list">${list.map((x) => medicineRow(x, date, focus?.id || '')).join('')}</div>` : ''}
@@ -2490,7 +2555,7 @@ function medicinePage() {
   return `${weekstrip()}<div class="med-page">
     <div class="med-page-grid">
       <article class="med-stage-card">
-        ${title('Medicine &amp; Care', btn('＋ Add item', 'openMedicineEdit()', 'primary mini'))}
+        ${title('Medicine', btn('＋ Add item', 'openMedicineEdit()', 'primary mini'))}
         <p class="med-summary dim">${esc(summary)}</p>
         ${renderMedicineStage(focus, list, date, false)}
       </article>
@@ -2523,7 +2588,7 @@ function medicinePage() {
       </article>
 
       <article class="med-history-card wide">
-        ${title('Care this week', `<small class="num">${todayStats.total ? `${todayStats.count} / ${todayStats.total} today` : list.length ? 'Rest day today' : 'No items yet'}</small>`)}
+        ${title('Medicine this week', `<small class="num">${todayStats.total ? `${todayStats.count} / ${todayStats.total} today` : list.length ? 'Rest day today' : 'No items yet'}</small>`)}
         ${
           list.length
             ? `${chart((k) => {
@@ -2531,7 +2596,7 @@ function medicinePage() {
                 return [st.total ? pct(st.count, st.total) : 0, st.total ? st.count : '–'];
               })}
                <p class="dim med-history-note">Daily completions follow each item's selected weekdays and course duration (+10 XP per taken item).</p>`
-            : '<p class="dim" style="margin:6px 0">Your 7-day completion bars will light up here once you add your first Medicine &amp; Care item.</p>'
+            : '<p class="dim" style="margin:6px 0">Your 7-day completion bars will light up here once you add your first Medicine item.</p>'
         }
       </article>
     </div>
@@ -2748,8 +2813,8 @@ function openMedicineEdit(rawId = '', defaultCat = '') {
       </div>`;
 
   const catGridHtml = `<div class="med-cat-section">
-    <span class="med-field-label">Select medicine / care type</span>
-    <div class="med-cat-grid" role="group" aria-label="Medicine or care category">
+    <span class="med-field-label">Select medicine type</span>
+    <div class="med-cat-grid" role="group" aria-label="Medicine category">
       ${MED_CATEGORIES.map((c) => {
         const selected = c.key === cat.key;
         return `<button type="button" class="med-cat-btn ${selected ? 'is-selected' : ''}" data-med-cat="${esc(c.key)}" aria-pressed="${selected}" onclick="pickMedModalCat('${esc(c.key)}')">
@@ -2824,7 +2889,7 @@ function openMedicineEdit(rawId = '', defaultCat = '') {
   </div>`;
 
   form(
-    existing ? 'Edit medicine / care' : 'Add medicine / care',
+    existing ? 'Edit medicine' : 'Add medicine',
     previewBanner +
       presetHtml +
       catGridHtml +
@@ -2837,7 +2902,7 @@ function openMedicineEdit(rawId = '', defaultCat = '') {
         ${field('tag', 'Dosage / note', initialTag, 'text', 'maxlength="120" placeholder="e.g. 1 capsule · With food"')}
       </div>` +
       `<small class="dim med-time-hint">Mascot waits on rest days, nudges near scheduled time on active days, sparks when taken, and looks sad if late.</small>` +
-      area('note', 'Care instructions (optional)', x.note || '', 2),
+      area('note', 'Instructions (optional)', x.note || '', 2),
     (a) => {
       const unitInfo = parseMedUnit(a.unit || '');
       const chosenCat = unitInfo.cat;
@@ -2867,7 +2932,7 @@ function openMedicineEdit(rawId = '', defaultCat = '') {
       if (existing) Object.assign(existing, o);
       else db.items.push(o);
       medFocusId = o.id;
-      toast('Saved · Medicine & Care');
+      toast('Saved · Medicine');
     },
     existing ? btn('Delete', `removeItem('${safeId(existing.id)}')`, 'mini') : ''
   );
@@ -3392,7 +3457,7 @@ function orchard() {
   const inLevel = n % 240;
   const toNext = 240 - inLevel;
   const todayXp = xp(date);
-  return `<article>
+  return `<article class="orchard-card">
     ${title(stageName, `<small class="num">Level ${lvl} · ${toNext} XP to ${nextStage}</small>`)}
     <div class="tree-stage">${orchardTreeSvg(lvl)}</div>
     ${bar(inLevel / 2.4)}
@@ -3647,6 +3712,7 @@ async function restore(file) {
     const ok = await askConfirm('Restore backup', 'Replace all current planner data with this backup file?', 'Restore');
     if (!ok) return;
     db = d;
+    if (db.theme !== 11 || db.dark !== true) markThemeChosen(currentUser?.id || null);
     failed = false;
     warn('');
     save();
@@ -3747,7 +3813,7 @@ function settings() {
     <div class="theme-grid">${themes
       .map(
         (s, i) =>
-          `<button type="button" class="theme-swatch ${db.theme === i ? 'selected' : ''}" onclick="setTheme(${i})"><span class="theme-swatch-bar" style="background:${acc[i]}"></span>${db.theme === i ? '✓ ' : ''}${esc(s)}</button>`
+          `<button type="button" class="theme-swatch ${db.theme === i ? 'selected' : ''}" onclick="setTheme(${i})"><span class="theme-swatch-bar" style="${themeSwatchStyle(i)}"></span><span class="theme-swatch-name">${db.theme === i ? '✓ ' : ''}${esc(s)}</span></button>`
       )
       .join('')}</div>
   </article>
@@ -3765,8 +3831,11 @@ function settings() {
 }
 
 function setTheme(i) {
-  db.theme = i;
-  db.dark = [0, 5, 9, 11].includes(i);
+  const idx = Number(i);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= themes.length) return;
+  db.theme = idx;
+  db.dark = DARK_THEME_INDICES.has(idx);
+  markThemeChosen(currentUser?.id || null);
   commit();
 }
 
@@ -4023,6 +4092,7 @@ function setup(i = 0) {
   }
   if (i === 0 || !setupDraft) {
     setupDraft = initSetupDraft();
+    setupThemeTouched = false;
   }
   setupStep = Math.max(0, Math.min(4, Number(i) || 0));
   view = 'Setup';
@@ -4033,10 +4103,15 @@ function setup(i = 0) {
 function setupDraftPick(key, val) {
   if (!setupDraft) return;
   if (key === 'theme') {
-    setupDraft.theme = Number(val);
-    setupDraft.dark = [0, 5, 9, 11].includes(setupDraft.theme);
+    const idx = Number(val);
+    if (Number.isInteger(idx) && idx >= 0 && idx < themes.length) {
+      setupDraft.theme = idx;
+      setupDraft.dark = DARK_THEME_INDICES.has(idx);
+      setupThemeTouched = true;
+    }
   } else if (key === 'dark') {
     setupDraft.dark = Boolean(val);
+    setupThemeTouched = true;
   } else if (key === 'motion' || key === 'launch') {
     setupDraft[key] = Boolean(val);
   } else if (key === 'scene' || key === 'light' || key === 'pet') {
@@ -4098,6 +4173,7 @@ async function finishSetup(skip = false) {
     db.scene = Number(d.scene) || 0;
     db.theme = Number(d.theme ?? db.theme);
     db.dark = Boolean(d.dark);
+    if (setupThemeTouched) markThemeChosen(currentUser?.id || null);
     db.light = Number(d.light) || 0;
     db.pet = Number(d.pet) || 0;
     db.water = Math.max(1, Math.min(32, Math.round(Number(d.water) || 8)));
@@ -4211,7 +4287,7 @@ function setupPage() {
       <div class="theme-grid setup-theme-grid">${themes
         .map(
           (s, idx) =>
-            `<button type="button" class="theme-swatch ${d.theme === idx ? 'selected' : ''}" onclick="setupDraftPick('theme',${idx})"><span class="theme-swatch-bar" style="background:${acc[idx]}"></span>${d.theme === idx ? '✓ ' : ''}${esc(s)}</button>`
+            `<button type="button" class="theme-swatch ${d.theme === idx ? 'selected' : ''}" onclick="setupDraftPick('theme',${idx})"><span class="theme-swatch-bar" style="${themeSwatchStyle(idx)}"></span><span class="theme-swatch-name">${d.theme === idx ? '✓ ' : ''}${esc(s)}</span></button>`
         )
         .join('')}</div>
       <h3 class="setup-subhead">Meadow companion</h3>
@@ -5111,6 +5187,7 @@ async function bootstrap() {
       db = cachedGuest.data;
     }
   }
+  applyDefaultCocoaLightIfUnset(db, hasBrowserThemeChosen());
 
   // Detect Supabase password recovery links cleanly before stripping URL hash tokens
   if (typeof window !== 'undefined' && /type=recovery/.test(window.location.hash)) {

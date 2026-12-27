@@ -319,7 +319,12 @@ export async function pullFullStateFromSupabase(userId, localFallback, localUpda
     }
   }
 
-  return { state: hasRemoteData ? remoteState : localFallback, remoteUpdatedAt: remoteUpdatedAt || null, hasRemoteData };
+  return {
+    state: hasRemoteData ? remoteState : localFallback,
+    remoteUpdatedAt: remoteUpdatedAt || null,
+    hasRemoteData,
+    remoteSettings: bundle.settings || null,
+  };
 }
 
 export async function flushSyncQueue(scope, userId, getCurrentState) {

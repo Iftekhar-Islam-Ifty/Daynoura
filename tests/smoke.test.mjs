@@ -15,6 +15,9 @@ import {
   validatePlannerData,
 } from '../src/lib/security.js';
 import {
+  DEFAULT_DARK_MODE,
+  DEFAULT_THEME_INDEX,
+  applyDefaultCocoaLightIfUnset,
   buildStateFromSupabaseRows,
   buildSupabaseRecordsFromState,
   createDefaultPlannerState,
@@ -436,6 +439,54 @@ test('Medicine & Care weekday and duration scheduling encodes under 40 chars and
   const bundle = buildSupabaseRecordsFromState(st, '2026-12-28T08:00:00.000Z');
   const restored = buildStateFromSupabaseRows({ plannerItems: bundle.plannerItems });
   assert.equal(restored.items.find((x) => x.id === 'm1')?.unit, mwf7);
+});
+
+test('Default theme is Cocoa Light (9, false) and untouched legacy defaults upgrade cleanly without overriding explicit choices', () => {
+  assert.equal(DEFAULT_THEME_INDEX, 9);
+  assert.equal(DEFAULT_DARK_MODE, false);
+
+  const fresh = createDefaultPlannerState();
+  assert.equal(fresh.theme, 9);
+  assert.equal(fresh.dark, false);
+
+  // Untouched legacy Twilight Dark state resets to Cocoa Light
+  const legacyUntouched = { ...createDefaultPlannerState(), theme: 11, dark: true };
+  applyDefaultCocoaLightIfUnset(legacyUntouched, false, null);
+  assert.equal(legacyUntouched.theme, 9);
+  assert.equal(legacyUntouched.dark, false);
+
+  // Explicit user choice of Twilight Dark (11, true) is respected
+  const explicitTwilight = { ...createDefaultPlannerState(), theme: 11, dark: true };
+  applyDefaultCocoaLightIfUnset(explicitTwilight, true, null);
+  assert.equal(explicitTwilight.theme, 11);
+  assert.equal(explicitTwilight.dark, true);
+
+  // Remote settings with explicit theme/mode prevents overriding
+  const withRemoteNonLegacy = { ...createDefaultPlannerState(), theme: 11, dark: true };
+  applyDefaultCocoaLightIfUnset(withRemoteNonLegacy, false, { theme: 11, dark_mode: false });
+  assert.equal(withRemoteNonLegacy.theme, 11);
+  assert.equal(withRemoteNonLegacy.dark, true);
+
+  // Non-legacy user theme stays untouched even if userHasChosenTheme is false
+  const sageLight = { ...createDefaultPlannerState(), theme: 1, dark: false };
+  applyDefaultCocoaLightIfUnset(sageLight, false, null);
+  assert.equal(sageLight.theme, 1);
+  assert.equal(sageLight.dark, false);
+});
+
+test('All 12 themes (0..11) in both Light and Dark mode validate and round-trip cleanly', () => {
+  for (let themeIdx = 0; themeIdx < 12; themeIdx++) {
+    for (const dark of [false, true]) {
+      const st = createDefaultPlannerState();
+      st.theme = themeIdx;
+      st.dark = dark;
+      assert.equal(validatePlannerData(st), true, `Theme ${themeIdx} (dark=${dark}) should validate`);
+      const bundle = buildSupabaseRecordsFromState(st, '2026-12-28T08:00:00.000Z');
+      const restored = buildStateFromSupabaseRows({ settings: bundle.settings });
+      assert.equal(restored.theme, themeIdx, `Theme ${themeIdx} should round-trip`);
+      assert.equal(restored.dark, dark, `Dark mode ${dark} should round-trip for theme ${themeIdx}`);
+    }
+  }
 });
 
 

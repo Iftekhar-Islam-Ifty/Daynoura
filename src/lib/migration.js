@@ -9,12 +9,15 @@ export function emptyDay() {
   return { done: {}, water: 0, sleep: null, note: '', care: [] };
 }
 
+export const DEFAULT_THEME_INDEX = 9; // Cocoa
+export const DEFAULT_DARK_MODE = false; // Light
+
 export function createDefaultPlannerState() {
   return {
     version: 2,
     name: '',
-    theme: 11,
-    dark: true,
+    theme: DEFAULT_THEME_INDEX,
+    dark: DEFAULT_DARK_MODE,
     scene: 0,
     light: 0,
     motion: true,
@@ -97,7 +100,7 @@ export function buildSupabaseRecordsFromState(state, nowIso = new Date().toISOSt
     }));
 
   const settings = {
-    theme: Number.isInteger(state.theme) ? Math.min(11, Math.max(0, state.theme)) : 11,
+    theme: Number.isInteger(state.theme) ? Math.min(11, Math.max(0, state.theme)) : DEFAULT_THEME_INDEX,
     scene: Number.isInteger(state.scene) ? Math.min(4, Math.max(0, state.scene)) : 0,
     dark_mode: Boolean(state.dark),
     light_mode: Number.isInteger(state.light) ? Math.min(3, Math.max(0, state.light)) : 0,
@@ -499,4 +502,23 @@ export function deduplicateRecords(records, keyFn) {
     map.set(keyFn(r), r);
   }
   return Array.from(map.values());
+}
+
+// Upgrade untouched legacy Twilight Dark (11, true) defaults to Cocoa Light (9, false)
+// until the user explicitly selects a theme or mode.
+export function applyDefaultCocoaLightIfUnset(state, userHasChosenTheme = false, remoteSettings = null) {
+  if (!state || typeof state !== 'object' || userHasChosenTheme) return false;
+  if (
+    remoteSettings &&
+    ((Number.isInteger(remoteSettings.theme) && remoteSettings.theme !== 11) ||
+      (typeof remoteSettings.dark_mode === 'boolean' && remoteSettings.dark_mode !== true))
+  ) {
+    return false;
+  }
+  if (state.theme === 11 && state.dark === true) {
+    state.theme = DEFAULT_THEME_INDEX;
+    state.dark = DEFAULT_DARK_MODE;
+    return true;
+  }
+  return false;
 }

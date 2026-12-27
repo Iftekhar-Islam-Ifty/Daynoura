@@ -166,7 +166,7 @@ export function orchardTreeSvg(level) {
   if (level <= 2) {
     // Seedling
     return `<svg viewBox="0 0 180 140" class="tree-svg" aria-hidden="true">
-      <ellipse cx="90" cy="122" rx="48" ry="8" fill="color-mix(in srgb,var(--accent) 18%,transparent)"/>
+      <ellipse cx="90" cy="122" rx="48" ry="8" fill="color-mix(in srgb,#6fb37b 22%,transparent)"/>
       <path d="M90 120 Q88 94 90 76" stroke="#6c5848" stroke-width="5" stroke-linecap="round" fill="none"/>
       <path d="M90 92 Q66 88 62 66 Q84 68 90 92Z" fill="#7ab07e"/>
       <path d="M90 82 Q114 78 118 56 Q96 58 90 82Z" fill="#5e9669"/>
@@ -175,7 +175,7 @@ export function orchardTreeSvg(level) {
   if (level <= 4) {
     // Sprout / Young Bud
     return `<svg viewBox="0 0 180 140" class="tree-svg" aria-hidden="true">
-      <ellipse cx="90" cy="122" rx="54" ry="8" fill="color-mix(in srgb,var(--accent) 20%,transparent)"/>
+      <ellipse cx="90" cy="122" rx="54" ry="8" fill="color-mix(in srgb,#6fb37b 24%,transparent)"/>
       <path d="M90 120 Q87 90 90 62" stroke="#6b4f3d" stroke-width="7" stroke-linecap="round" fill="none"/>
       <path d="M89 88 Q68 82 58 70" stroke="#6b4f3d" stroke-width="4" stroke-linecap="round" fill="none"/>
       <path d="M90 80 Q114 72 124 60" stroke="#6b4f3d" stroke-width="4" stroke-linecap="round" fill="none"/>
@@ -188,7 +188,7 @@ export function orchardTreeSvg(level) {
   if (level <= 7) {
     // Lush Tree
     return `<svg viewBox="0 0 180 140" class="tree-svg" aria-hidden="true">
-      <ellipse cx="90" cy="122" rx="60" ry="9" fill="color-mix(in srgb,var(--accent) 20%,transparent)"/>
+      <ellipse cx="90" cy="122" rx="60" ry="9" fill="color-mix(in srgb,#6fb37b 24%,transparent)"/>
       <path d="M90 121 Q86 88 90 60" stroke="#674b39" stroke-width="10" stroke-linecap="round" fill="none"/>
       <path d="M86 88 Q64 78 52 68" stroke="#674b39" stroke-width="5" stroke-linecap="round" fill="none"/>
       <path d="M92 84 Q116 74 128 62" stroke="#674b39" stroke-width="5" stroke-linecap="round" fill="none"/>

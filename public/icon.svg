@@ -5,7 +5,7 @@
       <stop offset="52%" stop-color="#efe0d0"/>
       <stop offset="100%" stop-color="#dfc3a9"/>
     </linearGradient>
-    <radialGradient id="dawnGlow" cx="50%" cy="40%" r="44%">
+    <radialGradient id="dawnGlow" cx="50%" cy="43.75%" r="42%">
       <stop offset="0%" stop-color="#fffdf9" stop-opacity="0.98"/>
       <stop offset="48%" stop-color="#fae9d4" stop-opacity="0.68"/>
       <stop offset="100%" stop-color="#e8cbb0" stop-opacity="0"/>
@@ -32,27 +32,27 @@
   <!-- Full-bleed warm dawn sky -->
   <rect width="512" height="512" fill="url(#dawnSky)"/>
 
-  <!-- Soft sunlit halo -->
-  <circle cx="256" cy="204" r="198" fill="url(#dawnGlow)"/>
+  <!-- Soft sunlit halo centered behind the maskable-safe emblem -->
+  <circle cx="256" cy="224" r="192" fill="url(#dawnGlow)"/>
 
-  <!-- Subtle rhythm orbit ring (clears hills cleanly & sits inside maskable safe zone) -->
-  <circle cx="256" cy="204" r="122" fill="none" stroke="#b78162" stroke-width="2.6" stroke-opacity="0.24"/>
+  <!-- Subtle rhythm orbit ring (well inside Android 80% maskable safe zone) -->
+  <circle cx="256" cy="224" r="116" fill="none" stroke="#b78162" stroke-width="2.6" stroke-opacity="0.24"/>
 
-  <!-- Delicate dawn motes cleanly placed relative to the orbit ring -->
-  <circle cx="144" cy="120" r="6" fill="#c98f66" opacity="0.52"/>
-  <circle cx="372" cy="126" r="5" fill="#b78162" opacity="0.48"/>
-  <circle cx="332" cy="272" r="4" fill="#9a6445" opacity="0.40"/>
-  <circle cx="182" cy="264" r="3.6" fill="#c98f66" opacity="0.38"/>
+  <!-- Delicate dawn motes inside maskable safe zone -->
+  <circle cx="152" cy="136" r="5.5" fill="#c98f66" opacity="0.52"/>
+  <circle cx="362" cy="142" r="4.8" fill="#b78162" opacity="0.48"/>
+  <circle cx="336" cy="292" r="4" fill="#9a6445" opacity="0.40"/>
+  <circle cx="176" cy="284" r="3.6" fill="#c98f66" opacity="0.38"/>
 
-  <!-- Primary 4-point Daynoura dawn spark -->
-  <path d="M256 96 C264 168 294 196 364 204 C294 212 264 240 256 312 C248 240 218 212 148 204 C218 196 248 168 256 96 Z" fill="url(#dawnSpark)"/>
+  <!-- Primary 4-point Daynoura dawn spark (centered in maskable safe zone, no wordmark) -->
+  <path d="M256 124 C264 190 290 216 356 224 C290 232 264 258 256 324 C248 258 222 232 156 224 C222 216 248 190 256 124 Z" fill="url(#dawnSpark)"/>
   <!-- Luminous inner diamond accent -->
-  <path d="M256 156 C260 185 275 200 304 204 C275 208 260 223 256 252 C252 223 237 208 208 204 C237 200 252 185 256 156 Z" fill="#fffaf2" opacity="0.44"/>
+  <path d="M256 179 C260 206 274 220 301 224 C274 228 260 242 256 269 C252 242 238 228 211 224 C238 220 252 206 256 179 Z" fill="#fffaf2" opacity="0.44"/>
   <!-- Glowing warm ivory core -->
-  <circle cx="256" cy="204" r="16.5" fill="#fffcf7"/>
+  <circle cx="256" cy="224" r="16" fill="#fffcf7"/>
 
-  <!-- Layered warm cocoa rolling hills -->
-  <path d="M0 374 Q128 320 268 358 Q396 390 512 336 L512 512 L0 512 Z" fill="url(#hillBack)" opacity="0.88"/>
-  <path d="M0 408 Q154 356 302 394 Q418 424 512 380 L512 512 L0 512 Z" fill="url(#hillMid)" opacity="0.96"/>
-  <path d="M0 446 Q138 402 282 436 Q404 464 512 428 L512 512 L0 512 Z" fill="url(#hillFront)"/>
+  <!-- Layered warm cocoa rolling hills cleanly below the orbit ring -->
+  <path d="M0 384 Q128 336 268 370 Q396 400 512 350 L512 512 L0 512 Z" fill="url(#hillBack)" opacity="0.88"/>
+  <path d="M0 416 Q154 368 302 404 Q418 432 512 390 L512 512 L0 512 Z" fill="url(#hillMid)" opacity="0.96"/>
+  <path d="M0 452 Q138 412 282 444 Q404 470 512 436 L512 512 L0 512 Z" fill="url(#hillFront)"/>
 </svg>

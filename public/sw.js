@@ -2,18 +2,21 @@
 // Caches ONLY static same-origin shell assets and public Google Fonts.
 // NEVER caches Supabase auth tokens, API calls, passwords, or private user data.
 
-const CACHE_NAME = 'daynoura-shell-v5';
+const CACHE_NAME = 'daynoura-shell-v6';
 const FONT_CACHE = 'daynoura-fonts-v1';
 
 const PRECACHE_URLS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
+  '/favicon.ico',
   '/icon.svg',
   '/icons/daynoura-192.png',
   '/icons/daynoura-512.png',
   '/apple-touch-icon.png',
 ];
+
+const REVALIDATE_ICON_OR_MANIFEST_RE = /^\/(manifest\.webmanifest|icon\.svg|favicon\.ico|apple-touch-icon\.png|icons\/.*)$/;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -63,6 +66,21 @@ self.addEventListener('fetch', (event) => {
 
   // Never intercept Digital Asset Links or auth callback paths
   if (url.pathname.startsWith('/.well-known/')) return;
+
+  // Network-first (no-cache) for manifest and brand icons so mobile/PWA icon updates appear promptly
+  if (REVALIDATE_ICON_OR_MANIFEST_RE.test(url.pathname)) {
+    event.respondWith(
+      fetch(req, { cache: 'no-cache' })
+        .then((resp) => {
+          if (resp && resp.ok && resp.type === 'basic') {
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, resp.clone())).catch(() => {});
+          }
+          return resp;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
 
   // Network-first for HTML navigations so users get instant updates
   if (req.mode === 'navigate') {

@@ -26,6 +26,7 @@ app.get('/.well-known/assetlinks.json', (req, res) => {
   return res.type('application/json').sendFile(assetLinksFile);
 });
 app.get('/manifest.webmanifest', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
   res.type('application/manifest+json').sendFile(path.join(distDir, 'manifest.webmanifest'));
 });
 app.get('/sw.js', (req, res) => {
@@ -33,7 +34,22 @@ app.get('/sw.js', (req, res) => {
   res.type('application/javascript').sendFile(path.join(distDir, 'sw.js'));
 });
 
-app.use(express.static(distDir, { dotfiles: 'ignore' }));
+app.use(
+  express.static(distDir, {
+    dotfiles: 'ignore',
+    setHeaders(res, filePath) {
+      if (
+        filePath.endsWith('.webmanifest') ||
+        filePath.endsWith('.ico') ||
+        filePath.endsWith('icon.svg') ||
+        filePath.endsWith('apple-touch-icon.png') ||
+        filePath.includes(`${path.sep}icons${path.sep}`)
+      ) {
+        res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+      }
+    },
+  })
+);
 
 // Clean standalone legal & compliance pages
 for (const page of ['privacy', 'terms', 'delete-account']) {
@@ -45,6 +61,14 @@ for (const page of ['privacy', 'terms', 'delete-account']) {
 app.use((req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return res.status(405).end();
+  }
+  if (
+    req.path.startsWith('/icons/') ||
+    req.path.startsWith('/assets/') ||
+    req.path.startsWith('/.well-known/') ||
+    /\.(png|svg|ico|webmanifest|json|js|css|txt|xml)$/i.test(req.path)
+  ) {
+    return res.status(404).end();
   }
   return res.sendFile(indexFile);
 });

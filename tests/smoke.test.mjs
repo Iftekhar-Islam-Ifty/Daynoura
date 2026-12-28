@@ -206,7 +206,7 @@ test('No service_role or sb_secret_ keys exist in frontend source files', () => 
   assert.deepEqual(findings, []);
 });
 
-test('PWA manifest exists, is valid JSON, and configures Daynoura with local icons', () => {
+test('PWA manifest exists, is valid JSON, and configures Daynoura with local any+maskable icons', () => {
   const manifestPath = path.join(process.cwd(), 'public', 'manifest.webmanifest');
   assert.equal(fs.existsSync(manifestPath), true);
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -222,13 +222,16 @@ test('PWA manifest exists, is valid JSON, and configures Daynoura with local ico
   assert.deepEqual(manifest.display_override, ['window-controls-overlay', 'standalone']);
   assert.equal(manifest.orientation, 'portrait-primary');
   assert.equal(manifest.lang, 'en');
-  assert.ok(manifest.theme_color);
-  assert.ok(manifest.background_color);
+  assert.equal(manifest.theme_color, '#f5efe8');
+  assert.equal(manifest.background_color, '#f5efe8');
 
-  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
-  const sizes = new Set(manifest.icons.map((i) => i.sizes));
-  assert.equal(sizes.has('192x192'), true);
-  assert.equal(sizes.has('512x512'), true);
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 4);
+  const hasEntry = (sizes, purpose) =>
+    manifest.icons.some((i) => i.sizes === sizes && i.purpose === purpose && i.type === 'image/png');
+  assert.equal(hasEntry('192x192', 'any'), true);
+  assert.equal(hasEntry('192x192', 'maskable'), true);
+  assert.equal(hasEntry('512x512', 'any'), true);
+  assert.equal(hasEntry('512x512', 'maskable'), true);
 
   for (const icon of manifest.icons) {
     assert.ok(icon.src.startsWith('/'), `Icon must be local same-origin path: ${icon.src}`);
@@ -239,31 +242,59 @@ test('PWA manifest exists, is valid JSON, and configures Daynoura with local ico
   }
 });
 
-test('Daynoura brand icons exist and are valid PNG files', () => {
-  for (const rel of ['public/icons/daynoura-192.png', 'public/icons/daynoura-512.png', 'public/apple-touch-icon.png']) {
+test('Daynoura brand icons exist locally with exact PNG dimensions, ICO header, and wordmark-free SVG', () => {
+  const expectedPngs = [
+    ['public/icons/daynoura-192.png', 192, 192],
+    ['public/icons/daynoura-512.png', 512, 512],
+    ['public/apple-touch-icon.png', 180, 180],
+  ];
+  for (const [rel, w, h] of expectedPngs) {
     const full = path.join(process.cwd(), rel);
     assert.equal(fs.existsSync(full), true, `Missing ${rel}`);
-    const header = fs.readFileSync(full).subarray(0, 8);
-    assert.deepEqual([...header], [137, 80, 78, 71, 13, 10, 26, 10], `Invalid PNG signature: ${rel}`);
+    const buf = fs.readFileSync(full);
+    assert.deepEqual([...buf.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10], `Invalid PNG signature: ${rel}`);
+    assert.equal(buf.readUInt32BE(16), w, `Expected width ${w} for ${rel}`);
+    assert.equal(buf.readUInt32BE(20), h, `Expected height ${h} for ${rel}`);
   }
+
+  const icoPath = path.join(process.cwd(), 'public', 'favicon.ico');
+  assert.equal(fs.existsSync(icoPath), true, 'Missing public/favicon.ico');
+  const ico = fs.readFileSync(icoPath);
+  assert.deepEqual([...ico.subarray(0, 4)], [0, 0, 1, 0], 'Invalid ICO header');
+
+  const svgPath = path.join(process.cwd(), 'public', 'icon.svg');
+  assert.equal(fs.existsSync(svgPath), true, 'Missing public/icon.svg');
+  const svg = fs.readFileSync(svgPath, 'utf8');
+  assert.ok(!/<text\b/i.test(svg), 'Brand icon SVG must not contain tiny text wordmarks');
+  const svgWithoutXmlns = svg.replace(/xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '');
+  assert.ok(!/https?:\/\//i.test(svgWithoutXmlns), 'Brand icon SVG must not reference external URLs');
 });
 
-test('index.html references manifest, theme-color, apple-touch-icon, and preserves SEO metadata', () => {
+test('index.html references manifest, theme-color, favicon, SVG, 192/512 PNG icons, and apple-touch-icon', () => {
   const html = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
   assert.match(html, /<link\s+rel="manifest"\s+href="\/manifest\.webmanifest"/i);
-  assert.match(html, /<meta\s+name="theme-color"\s+content="#/i);
+  assert.match(html, /<meta\s+name="theme-color"\s+content="#f5efe8"/i);
+  assert.match(html, /<link\s+rel="icon"\s+href="\/favicon\.ico"/i);
+  assert.match(html, /<link\s+rel="icon"\s+type="image\/svg\+xml"\s+href="\/icon\.svg"/i);
+  assert.match(html, /<link\s+rel="icon"\s+type="image\/png"\s+sizes="192x192"\s+href="\/icons\/daynoura-192\.png"/i);
+  assert.match(html, /<link\s+rel="icon"\s+type="image\/png"\s+sizes="512x512"\s+href="\/icons\/daynoura-512\.png"/i);
   assert.match(html, /<link\s+rel="apple-touch-icon"[^>]+href="\/apple-touch-icon\.png"/i);
   assert.match(html, /<link\s+rel="canonical"\s+href="https:\/\/daynoura\.vercel\.app\/"/i);
 });
 
-test('Service worker exists, caches static shell only, and is registered once after window load', () => {
+test('Service worker precaches icons, revalidates icons/manifest safely, and never caches Supabase or auth paths', () => {
   const swPath = path.join(process.cwd(), 'public', 'sw.js');
   assert.equal(fs.existsSync(swPath), true);
   const sw = fs.readFileSync(swPath, 'utf8');
   assert.match(sw, /\/manifest\.webmanifest/);
+  assert.match(sw, /\/favicon\.ico/);
+  assert.match(sw, /\/icon\.svg/);
   assert.match(sw, /\/icons\/daynoura-192\.png/);
   assert.match(sw, /\/icons\/daynoura-512\.png/);
+  assert.match(sw, /\/apple-touch-icon\.png/);
+  assert.match(sw, /cache:\s*'no-cache'/);
   assert.match(sw, /url\.origin !== self\.location\.origin/);
+  assert.match(sw, /\/\.well-known\//);
 
   const html = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
   assert.match(html, /window\.addEventListener\("load"/);
@@ -274,6 +305,24 @@ test('Service worker exists, caches static shell only, and is registered once af
   const htmlRegs = html.match(/navigator\.serviceWorker\.register\(/g) || [];
   const mainRegs = mainJs.match(/navigator\.serviceWorker\.register\(/g) || [];
   assert.equal(htmlRegs.length + mainRegs.length, 1, 'Expected exactly one service worker registration');
+});
+
+test('vercel.json and server.js do not SPA-rewrite icons or manifest and serve correct headers', () => {
+  const vercel = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf8'));
+  const rewriteSrc = vercel.rewrites?.[0]?.source || '';
+  for (const token of ['manifest\\.webmanifest', 'favicon\\.ico', 'icon\\.svg', 'icons/', 'apple-touch-icon\\.png', 'sw\\.js', '\\.well-known/']) {
+    assert.ok(rewriteSrc.includes(token), `vercel.json rewrite must exclude ${token}`);
+  }
+  const manifestHdr = vercel.headers?.find((h) => h.source === '/manifest.webmanifest');
+  assert.ok(
+    manifestHdr?.headers?.some((x) => x.key === 'Content-Type' && x.value === 'application/manifest+json'),
+    'vercel.json must serve manifest.webmanifest as application/manifest+json'
+  );
+
+  const serverJs = fs.readFileSync(path.join(process.cwd(), 'server.js'), 'utf8');
+  assert.match(serverJs, /res\.type\('application\/manifest\+json'\)/);
+  assert.match(serverJs, /req\.path\.startsWith\('\/icons\/'\)/);
+  assert.match(serverJs, /res\.status\(404\)\.end\(\)/);
 });
 
 test('Digital Asset Links template and production assetlinks.json (when present) are valid for app.daynoura.planner', () => {

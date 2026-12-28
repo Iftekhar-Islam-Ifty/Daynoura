@@ -24,6 +24,14 @@ import {
   evaluateMedSchedule,
   nextMedScheduledDate,
   medicineMascotSvg,
+  NOTE_TINTS,
+  NOTE_TEMPLATES,
+  parseNoteTint,
+  encodeNoteTint,
+  parseNoteLines,
+  toggleNoteChecklistAt,
+  noteChecklistStats,
+  noteWordCount,
 } from './lib/visuals.js';
 import {
   esc,
@@ -176,13 +184,12 @@ function markThemeChosen(userId = null) {
 }
 
 const groups = {
-  Planner: ['Today', 'Index', 'Year', 'Month', 'Week', 'Daily plan', 'Important dates'],
-  Growth: ['Habits', 'Dreams', 'Goals', 'Projects', 'Weekly review'],
-  Life: ['Self care', 'Medicine', 'Workouts', 'Journal', 'Notebook', 'Library', 'Sleep', 'Orchard', 'Breathe'],
+  Planner: ['Today', 'Week', 'Month', 'Year', 'Important dates'],
+  Growth: ['Habits', 'Goals', 'Weekly review', 'Orchard'],
+  Wellness: ['Medicine', 'Self care', 'Workouts', 'Sleep'],
+  'Notes & Books': ['Journal', 'Notes', 'Library'],
   Settings: ['Customize', 'Account', 'Backup'],
 };
-const symbols = '⌂ ✧ ◫ ▦ ▤ ◷ ♢ ✿ ☆ ◎ ▱ ▥ ♨ ◇ ♡ ↗ ✎ ▧ ▥ ♧ ◌ ⚙ ☻ ⇩'.split(' ');
-const nav = Object.values(groups).flat();
 
 const PUBLIC_VIEWS = new Set(['Landing', 'Login', 'Signup', 'VerifyEmail', 'ForgotPassword', 'ResetPassword', 'Setup']);
 
@@ -213,6 +220,11 @@ let medFocusId = '';
 let medFilter = 'all';
 let medBurstId = '';
 let medBurstTimer = null;
+let noteFilter = 'all';
+let noteSearch = '';
+let noteSort = 'newest';
+let noteDraftPinned = false;
+let noteDraftTint = 'default';
 let setupThemeTouched = false;
 let seenMinute = `${new Date().getHours()}:${new Date().getMinutes()}`;
 let railCollapsed = false;
@@ -433,6 +445,7 @@ function popup(name, html, big = false) {
   const m = $('modal');
   const wasOpen = Boolean(m.open);
   m.className = big ? 'big' : '';
+  m.removeAttribute('data-note-tint');
   m.innerHTML = title(name, btn('✕', 'closePop()', 'plain', 'Close')) + html;
   if (!wasOpen) {
     m.showModal();
@@ -452,7 +465,8 @@ function closePop() {
   clearHabitTimer();
   const m = $('modal');
   if (m) {
-    m.classList.remove('book-dialog');
+    m.classList.remove('book-dialog', 'note-dialog');
+    m.removeAttribute('data-note-tint');
     m.style.removeProperty('--book-rim');
     if (m.open) m.close();
   }
@@ -800,7 +814,7 @@ function render() {
   const bn = $('bottomNav');
   if (bn) {
     const isCal = ['Week', 'Month', 'Year', 'Daily plan'].includes(view);
-    const isLib = ['Library', 'Journal', 'Notebook'].includes(view);
+    const isLib = ['Library', 'Journal', 'Notes', 'Notebook'].includes(view);
     const isSleep = view === 'Sleep';
     bn.innerHTML = `
       <button type="button" class="${view === 'Today' ? 'bnav-active' : ''}" onclick="go('Today',today())">${navIcon('Today', 20)}<span>Today</span></button>
@@ -878,7 +892,7 @@ function landingPage() {
         <div id="sky">
           <h1>Daynoura</h1>
           <p class="hero-slogan">Light for your daily rhythm.</p>
-          <p class="hero-desc">Track habits, water, sleep, medicine, journal notes, goals, dreams, and reading in one calm place.</p>
+          <p class="hero-desc">Track habits, water, sleep, medicine, journal notes, goals, and reading in one calm place.</p>
           <div class="flex landing-actions">
             ${btn('Create free account', "go('Signup')", 'primary')}
             ${btn('Log in', "go('Login')")}
@@ -1632,17 +1646,15 @@ function quick() {
       [
         'Tasks',
         'Events',
+        'Important dates',
         'Goals',
-        'Dreams',
-        'Projects',
-        'Library',
-        'Notebook',
         'Workouts',
         'Self care',
-        'Important dates',
+        'Library',
       ]
         .map((v) => btn(`＋ ${esc(v)}`, `edit('${v}')`))
         .join('') +
+      btn('＋ Note', 'openNoteEditor()') +
       btn('＋ Medicine', 'openMedicineEdit()') +
       btn('＋ Habit', 'habitEdit()') +
       '</div>'
@@ -3286,6 +3298,553 @@ function balance() {
     .join('')}</div></div></article>`;
 }
 
+// ============================================================================
+// Ruled Notebook Notes (Sidebar Notes Page, Today Shortcut & Sheet Editor)
+// ============================================================================
+function getNoteItems() {
+  return items('Notebook');
+}
+
+function getUniqueNoteTags() {
+  const seen = new Map();
+  for (const x of getNoteItems()) {
+    const raw = String(x.tag || '').trim();
+    if (!raw) continue;
+    const key = raw.toLowerCase();
+    if (!seen.has(key)) seen.set(key, raw);
+  }
+  return [...seen.values()];
+}
+
+function sortNotesList(list, sortKey = noteSort) {
+  const copy = [...list];
+  copy.sort((a, b) => {
+    if (sortKey === 'alpha') {
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    }
+    if (sortKey === 'oldest') {
+      return String(a.date || '').localeCompare(String(b.date || '')) || String(a.id).localeCompare(String(b.id));
+    }
+    return String(b.date || '').localeCompare(String(a.date || '')) || String(b.id).localeCompare(String(a.id));
+  });
+  return copy;
+}
+
+function getFilteredNotes() {
+  const all = getNoteItems();
+  const q = noteSearch.trim().toLowerCase();
+  const filtered = all.filter((x) => {
+    if (noteFilter === 'pinned' && !x.checked) return false;
+    if (noteFilter.startsWith('tag:')) {
+      const targetTag = noteFilter.slice(4).toLowerCase();
+      if (String(x.tag || '').trim().toLowerCase() !== targetTag) return false;
+    }
+    if (q) {
+      const hay = `${x.name || ''} ${x.note || ''} ${x.tag || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  return sortNotesList(filtered, noteSort);
+}
+
+function renderNoteBodyPreview(text, itemId, maxLines = 6) {
+  const id = safeId(itemId);
+  const parsed = parseNoteLines(text).filter((ln) => ln.isCheck || ln.text.trim().length > 0);
+  if (!parsed.length) {
+    return '<p class="note-ruled-line is-empty-line">Tap to start writing…</p>';
+  }
+  const visible = parsed.slice(0, maxLines);
+  const remaining = parsed.length - visible.length;
+  const rows = visible
+    .map((ln) => {
+      if (ln.isCheck) {
+        return `<button type="button" class="note-check-row ${ln.checked ? 'is-checked' : ''}" onclick="event.stopPropagation();toggleNoteCheckbox('${id}',${ln.index})" aria-pressed="${ln.checked}" aria-label="Toggle checklist item ${esc(ln.text)}">
+          <span class="note-check-box" aria-hidden="true">${ln.checked ? navIcon('Check', 11) : ''}</span>
+          <span class="note-check-text">${esc(ln.text || 'Checklist item')}</span>
+        </button>`;
+      }
+      return `<p class="note-ruled-line">${esc(ln.text)}</p>`;
+    })
+    .join('');
+  return rows + (remaining > 0 ? `<p class="note-ruled-more num">+ ${remaining} more ${remaining === 1 ? 'line' : 'lines'}</p>` : '');
+}
+
+function renderRuledNoteCard(x, compact = false) {
+  const id = safeId(x.id);
+  const tint = parseNoteTint(x.unit);
+  const pinned = Boolean(x.checked);
+  const words = noteWordCount(x.note);
+  const ck = noteChecklistStats(x.note);
+  const dateLbl = safeDate(x.date) ? fmt(x.date, { month: 'short', day: 'numeric' }) : '';
+  const metaParts = [
+    String(x.tag || '').trim(),
+    dateLbl,
+    words ? `${words} ${words === 1 ? 'word' : 'words'}` : '',
+    ck.total ? `${ck.done}/${ck.total} checked` : '',
+  ].filter(Boolean);
+
+  return `<article class="note-sheet ${compact ? 'is-compact' : ''} ${pinned ? 'is-pinned' : ''}" data-note-tint="${esc(tint)}" onclick="openNoteEditor('${id}')">
+    <div class="note-sheet-head">
+      <div class="note-sheet-title-wrap">
+        <h4>${esc(x.name || 'Untitled note')}</h4>
+        ${metaParts.length ? `<div class="note-sheet-meta num">${metaParts.map((m) => `<span>${esc(m)}</span>`).join('<span class="note-meta-sep" aria-hidden="true">·</span>')}</div>` : ''}
+      </div>
+      <div class="note-sheet-actions">
+        <button type="button" class="note-ico-btn ${pinned ? 'is-on' : ''}" onclick="event.stopPropagation();toggleNotePin('${id}')" title="${pinned ? 'Unpin note' : 'Pin note'}" aria-label="${pinned ? 'Unpin note' : 'Pin note'}" aria-pressed="${pinned}">${navIcon('Pin', 14)}</button>
+      </div>
+    </div>
+    <div class="note-ruled-body">${renderNoteBodyPreview(x.note, id, compact ? 3 : 6)}</div>
+    ${
+      compact
+        ? ''
+        : `<div class="note-sheet-foot">
+            <button type="button" class="note-foot-btn" onclick="event.stopPropagation();copyNoteItem('${id}')">${navIcon('Copy', 13)}<span>Copy</span></button>
+            <button type="button" class="note-foot-btn" onclick="event.stopPropagation();openNoteEditor('${id}')"><span>Open sheet</span></button>
+          </div>`
+    }
+  </article>`;
+}
+
+function renderNotesShelfHtml() {
+  const all = getNoteItems();
+  const list = getFilteredNotes();
+  if (!all.length) {
+    return `<article class="note-sheet note-empty-card" data-note-tint="ivory">
+      <div class="note-ruled-body">
+        <p class="note-ruled-line"><strong>Your notebook is ready.</strong></p>
+        <p class="note-ruled-line">Write your thoughts, checklists, or study notes here.</p>
+      </div>
+      <div style="margin-top:12px">${btn('＋ Create first note', 'openNoteEditor()', 'primary')}</div>
+    </article>`;
+  }
+  if (!list.length) {
+    return `<article class="note-sheet note-empty-card" data-note-tint="default">
+      <div class="note-ruled-body">
+        <p class="note-ruled-line">No notes match your current search or filter.</p>
+      </div>
+      <div style="margin-top:12px">${btn('Show all notes', "setNoteFilter('all');setNoteSearch('',true)")}</div>
+    </article>`;
+  }
+
+  const showPinnedSplit = noteFilter === 'all' && !noteSearch.trim();
+  if (showPinnedSplit) {
+    const pinned = list.filter((x) => x.checked);
+    const others = list.filter((x) => !x.checked);
+    let out = '';
+    if (pinned.length) {
+      out += `<div class="notes-group">
+        <div class="notes-group-head"><h3>Pinned</h3><span class="dim num">${pinned.length} ${pinned.length === 1 ? 'note' : 'notes'}</span></div>
+        <div class="notes-grid">${pinned.map((x) => renderRuledNoteCard(x, false)).join('')}</div>
+      </div>`;
+    }
+    if (others.length) {
+      out += `<div class="notes-group">
+        <div class="notes-group-head"><h3>${pinned.length ? 'Notebook pages' : 'All notes'}</h3><span class="dim num">${others.length} ${others.length === 1 ? 'note' : 'notes'}</span></div>
+        <div class="notes-grid">${others.map((x) => renderRuledNoteCard(x, false)).join('')}</div>
+      </div>`;
+    }
+    return out;
+  }
+
+  return `<div class="notes-group">
+    <div class="notes-grid">${list.map((x) => renderRuledNoteCard(x, false)).join('')}</div>
+  </div>`;
+}
+
+function notesCard() {
+  const all = getNoteItems();
+  const pinnedFirst = sortNotesList(all, 'newest').sort((a, b) => Number(Boolean(b.checked)) - Number(Boolean(a.checked)));
+  const preview = pinnedFirst.slice(0, 3);
+  const pinCount = all.filter((x) => x.checked).length;
+  const subText = all.length ? `${all.length} ${all.length === 1 ? 'note' : 'notes'}${pinCount ? ` · ${pinCount} pinned` : ''}` : 'Ruled notebook pages';
+
+  return `<article class="notes-today-card">
+    <div class="notes-today-head">
+      <div>
+        <h3>Notes</h3>
+        <span class="notes-today-sub num">${esc(subText)}</span>
+      </div>
+      <div class="med-card-actions">
+        ${btn('＋', 'openNoteEditor()', 'mini', 'Add note')}
+        ${btn('↗', "go('Notes')", 'mini', 'Open Notes')}
+      </div>
+    </div>
+    ${
+      preview.length
+        ? `<div class="notes-today-list">${preview.map((x) => renderRuledNoteCard(x, true)).join('')}</div>`
+        : `<div class="note-sheet is-compact note-empty-card" data-note-tint="ivory" onclick="openNoteEditor()">
+            <div class="note-ruled-body">
+              <p class="note-ruled-line">Write down ideas, checklists, or quick reminders.</p>
+            </div>
+          </div>`
+    }
+    <div class="notes-today-foot">
+      ${btn('＋ Quick note', 'openNoteEditor()', 'mini')}
+      ${link('Open Notes', 'Notes')}
+    </div>
+  </article>`;
+}
+
+function notesPage() {
+  const all = getNoteItems();
+  const tags = getUniqueNoteTags();
+  const pinCount = all.filter((x) => x.checked).length;
+  const totalWords = all.reduce((sum, x) => sum + noteWordCount(x.note), 0);
+
+  if (noteFilter.startsWith('tag:') && !tags.some((t) => t.toLowerCase() === noteFilter.slice(4).toLowerCase())) {
+    noteFilter = 'all';
+  }
+
+  return `<div class="notes-page">
+    <div class="notes-page-head">
+      <div>
+        <h2>Notes</h2>
+        <p class="notes-page-sub num">${all.length} ${all.length === 1 ? 'page' : 'pages'} · ${pinCount} pinned · ${totalWords} words</p>
+      </div>
+      ${btn('＋ New note', 'openNoteEditor()', 'primary')}
+    </div>
+
+    <form class="notes-capture-bar" onsubmit="event.preventDefault();quickSaveNote(this)">
+      <div class="notes-capture-fields">
+        <input name="name" type="text" maxlength="160" placeholder="Write a quick note…" aria-label="Quick note title" required>
+        <input name="tag" type="text" maxlength="48" list="noteTagList" placeholder="Tag (optional)" aria-label="Note tag">
+      </div>
+      <button type="submit" class="primary">Save note</button>
+      <datalist id="noteTagList">${tags.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
+    </form>
+
+    <div class="notes-toolbar">
+      <div class="notes-search-wrap">
+        <span class="notes-search-ico" aria-hidden="true">${navIcon('Search', 15)}</span>
+        <input id="noteSearchInput" type="search" value="${esc(noteSearch)}" placeholder="Search notes or tags…" aria-label="Search notes" oninput="setNoteSearch(value)">
+      </div>
+      <div class="notes-filter-tabs" role="tablist" aria-label="Filter notes">
+        <button type="button" class="med-filter-btn ${noteFilter === 'all' ? 'is-on' : ''}" onclick="setNoteFilter('all')" aria-selected="${noteFilter === 'all'}">All</button>
+        <button type="button" class="med-filter-btn ${noteFilter === 'pinned' ? 'is-on' : ''}" onclick="setNoteFilter('pinned')" aria-selected="${noteFilter === 'pinned'}">Pinned</button>
+        ${tags
+          .slice(0, 6)
+          .map((t) => {
+            const key = `tag:${t}`;
+            const on = noteFilter.toLowerCase() === key.toLowerCase();
+            return `<button type="button" class="med-filter-btn ${on ? 'is-on' : ''}" onclick="setNoteFilter('${esc(key)}')" aria-selected="${on}">${esc(t)}</button>`;
+          })
+          .join('')}
+      </div>
+      <select class="notes-sort-select" aria-label="Sort notes" onchange="setNoteSort(value)">
+        <option value="newest" ${noteSort === 'newest' ? 'selected' : ''}>Newest first</option>
+        <option value="oldest" ${noteSort === 'oldest' ? 'selected' : ''}>Oldest first</option>
+        <option value="alpha" ${noteSort === 'alpha' ? 'selected' : ''}>Title A–Z</option>
+      </select>
+    </div>
+
+    <div id="notesShelfRegion">${renderNotesShelfHtml()}</div>
+  </div>`;
+}
+
+function quickSaveNote(formEl) {
+  const data = Object.fromEntries(new FormData(formEl));
+  const titleText = String(data.name || '').trim().slice(0, 160);
+  if (!titleText) return;
+  const tagText = String(data.tag || '').trim().slice(0, 48);
+  db.items.push({
+    id: uid(),
+    kind: 'Notebook',
+    name: titleText,
+    date: safeDate(date) ? date : today(),
+    time: '',
+    checked: false,
+    note: '',
+    tag: tagText,
+    unit: '',
+    target: 100,
+    value: 0,
+    rate: 20,
+  });
+  toast('Saved to Notes');
+  commit();
+}
+
+function setNoteFilter(filterKey) {
+  noteFilter = String(filterKey || 'all');
+  render();
+}
+
+function setNoteSearch(q = '', syncInput = false) {
+  noteSearch = String(q ?? '');
+  if (syncInput && $('noteSearchInput')) {
+    $('noteSearchInput').value = noteSearch;
+  }
+  const region = $('notesShelfRegion');
+  if (region) {
+    region.innerHTML = renderNotesShelfHtml();
+  } else {
+    render();
+  }
+}
+
+function setNoteSort(sortKey) {
+  noteSort = ['newest', 'oldest', 'alpha'].includes(sortKey) ? sortKey : 'newest';
+  const region = $('notesShelfRegion');
+  if (region) {
+    region.innerHTML = renderNotesShelfHtml();
+  } else {
+    render();
+  }
+}
+
+function toggleNotePin(rawId) {
+  const id = safeId(rawId);
+  const x = id ? byId(id) : null;
+  if (!x || x.kind !== 'Notebook') return;
+  x.checked = !x.checked;
+  toast(x.checked ? 'Note pinned' : 'Note unpinned');
+  commit();
+}
+
+function toggleNoteCheckbox(rawId, lineIndex) {
+  const id = safeId(rawId);
+  const x = id ? byId(id) : null;
+  if (!x || x.kind !== 'Notebook') return;
+  x.note = toggleNoteChecklistAt(x.note || '', lineIndex);
+  commit();
+}
+
+async function copyNoteString(text) {
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    toast('Copied to clipboard');
+  } catch {
+    toast('Could not copy automatically');
+  }
+}
+
+function copyNoteItem(rawId) {
+  const id = safeId(rawId);
+  const x = id ? byId(id) : null;
+  if (!x || x.kind !== 'Notebook') return;
+  const full = [x.name, x.tag ? `Tag: ${x.tag}` : '', x.note].filter(Boolean).join('\n\n');
+  copyNoteString(full);
+}
+
+function toggleNoteModalPin() {
+  noteDraftPinned = !noteDraftPinned;
+  const pinBtn = $('noteModalPinBtn');
+  if (pinBtn) {
+    pinBtn.classList.toggle('is-on', noteDraftPinned);
+    pinBtn.setAttribute('aria-pressed', String(noteDraftPinned));
+    pinBtn.title = noteDraftPinned ? 'Unpin note' : 'Pin note';
+  }
+}
+
+function pickNoteTint(tintKey) {
+  const next = NOTE_TINTS.some((t) => t.key === tintKey) ? tintKey : 'default';
+  noteDraftTint = next;
+  const m = $('modal');
+  if (m) m.setAttribute('data-note-tint', next);
+  document.querySelectorAll('.note-tint-dot').forEach((el) => {
+    const on = el.dataset.noteTint === next;
+    el.classList.toggle('is-on', on);
+    el.setAttribute('aria-pressed', String(on));
+  });
+}
+
+function applyNoteTemplate(tplKey) {
+  const tpl = NOTE_TEMPLATES.find((t) => t.key === tplKey);
+  const formEl = $('noteEditorForm');
+  if (!tpl || !formEl) return;
+  const nameEl = formEl.querySelector('input[name="name"]');
+  const tagEl = formEl.querySelector('input[name="tag"]');
+  const bodyEl = $('noteEditorBody');
+  if (nameEl && tpl.title && !nameEl.value.trim()) nameEl.value = tpl.title;
+  if (tagEl && tpl.tag && !tagEl.value.trim()) tagEl.value = tpl.tag;
+  if (bodyEl) {
+    bodyEl.value = tpl.body;
+    bodyEl.focus();
+  }
+  document.querySelectorAll('.note-tpl-btn').forEach((b) => {
+    b.classList.toggle('is-on', b.dataset.noteTpl === tplKey);
+  });
+  updateNoteWordCount();
+}
+
+function insertNoteChecklistLine() {
+  const bodyEl = $('noteEditorBody');
+  if (!bodyEl) return;
+  const val = bodyEl.value;
+  const start = bodyEl.selectionStart ?? val.length;
+  const needsNewline = start > 0 && val[start - 1] !== '\n';
+  const insertion = `${needsNewline ? '\n' : ''}[ ] `;
+  bodyEl.value = val.slice(0, start) + insertion + val.slice(bodyEl.selectionEnd ?? start);
+  const nextPos = start + insertion.length;
+  bodyEl.setSelectionRange(nextPos, nextPos);
+  bodyEl.focus();
+  updateNoteWordCount();
+}
+
+function updateNoteWordCount() {
+  const bodyEl = $('noteEditorBody');
+  const statsEl = $('noteEditorStats');
+  if (!bodyEl || !statsEl) return;
+  const text = bodyEl.value || '';
+  const words = noteWordCount(text);
+  const ck = noteChecklistStats(text);
+  const parts = [`${words} ${words === 1 ? 'word' : 'words'}`, `${text.length} chars`];
+  if (ck.total) parts.push(`${ck.done}/${ck.total} checked`);
+  statsEl.textContent = parts.join(' · ');
+}
+
+function copyNoteText() {
+  const formEl = $('noteEditorForm');
+  if (!formEl) return;
+  const titleVal = formEl.querySelector('input[name="name"]')?.value?.trim() || '';
+  const bodyVal = $('noteEditorBody')?.value || '';
+  copyNoteString([titleVal, bodyVal].filter(Boolean).join('\n\n'));
+}
+
+function printNoteSheet() {
+  const formEl = $('noteEditorForm');
+  if (!formEl) return;
+  const titleVal = formEl.querySelector('input[name="name"]')?.value?.trim() || 'Untitled note';
+  const dateVal = formEl.querySelector('input[name="date"]')?.value || today();
+  const tagVal = formEl.querySelector('input[name="tag"]')?.value?.trim() || '';
+  const bodyVal = $('noteEditorBody')?.value || '';
+  const m = $('modal');
+  const wasOpen = Boolean(m?.open);
+  if (wasOpen) m.close();
+
+  const el = document.createElement('div');
+  el.style.whiteSpace = 'pre-wrap';
+  el.style.padding = '24px';
+  el.textContent = `${titleVal}\n${[tagVal, dateVal].filter(Boolean).join(' · ')}\n\n${bodyVal}`;
+  document.body.append(el);
+  document.querySelector('main').hidden = true;
+  $('side').style.display = 'none';
+  window.print();
+  el.remove();
+  document.querySelector('main').hidden = false;
+  $('side').style.display = '';
+  if (wasOpen && m) m.showModal();
+}
+
+function openNoteEditor(rawId = '') {
+  const id = rawId ? safeId(rawId) : '';
+  const existing = id ? byId(id) : null;
+  const x =
+    existing && existing.kind === 'Notebook'
+      ? existing
+      : {
+          name: '',
+          date: safeDate(date) ? date : today(),
+          time: '',
+          tag: '',
+          unit: '',
+          note: '',
+          checked: false,
+        };
+
+  noteDraftPinned = Boolean(x.checked);
+  noteDraftTint = parseNoteTint(x.unit);
+  const tags = getUniqueNoteTags();
+  const m = $('modal');
+  const wasOpen = Boolean(m.open);
+  m.className = 'big note-dialog';
+  m.setAttribute('data-note-tint', noteDraftTint);
+
+  const tplBar = existing
+    ? ''
+    : `<div class="note-tpl-row" role="group" aria-label="Note templates">
+        <span class="note-tpl-lbl">Start with</span>
+        ${NOTE_TEMPLATES.map((t) => `<button type="button" class="note-tpl-btn ${t.key === 'blank' ? 'is-on' : ''}" data-note-tpl="${esc(t.key)}" onclick="applyNoteTemplate('${esc(t.key)}')">${esc(t.label)}</button>`).join('')}
+      </div>`;
+
+  m.innerHTML = `
+    <form id="noteEditorForm" class="note-sheet-editor">
+      <div class="note-editor-topbar">
+        <div class="note-tint-row" role="group" aria-label="Paper tint">
+          ${NOTE_TINTS.map((t) => {
+            const on = t.key === noteDraftTint;
+            return `<button type="button" class="note-tint-dot ${on ? 'is-on' : ''}" data-note-tint="${esc(t.key)}" style="--swatch:${t.swatch}" onclick="pickNoteTint('${esc(t.key)}')" title="${esc(t.label)}" aria-label="${esc(t.label)} paper" aria-pressed="${on}"></button>`;
+          }).join('')}
+        </div>
+        <div class="note-editor-top-actions">
+          <button type="button" id="noteModalPinBtn" class="note-ico-btn ${noteDraftPinned ? 'is-on' : ''}" onclick="toggleNoteModalPin()" title="${noteDraftPinned ? 'Unpin note' : 'Pin note'}" aria-label="Pin note" aria-pressed="${noteDraftPinned}">${navIcon('Pin', 15)}</button>
+          <button type="button" class="note-ico-btn" onclick="closePop()" title="Close" aria-label="Close">✕</button>
+        </div>
+      </div>
+
+      ${tplBar}
+
+      <div class="note-editor-ruled-surface">
+        <input class="note-editor-title" name="name" type="text" maxlength="160" required placeholder="Note title…" value="${esc(x.name || '')}" aria-label="Note title">
+        <div class="note-editor-meta-row">
+          <input name="date" type="date" value="${esc(safeDate(x.date) ? x.date : today())}" required min="1000-01-01" max="9999-12-31" aria-label="Note date">
+          <input name="tag" type="text" maxlength="64" list="noteTagModalList" value="${esc(x.tag || '')}" placeholder="Tag (e.g. Ideas, Work)" aria-label="Note tag">
+          <datalist id="noteTagModalList">${tags.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
+          <button type="button" class="note-checklist-insert-btn" onclick="insertNoteChecklistLine()" title="Add a checklist item">${navIcon('ListCheck', 14)}<span>+ Checklist</span></button>
+        </div>
+        <textarea id="noteEditorBody" class="note-editor-textarea" name="note" rows="10" maxlength="10000" placeholder="Start writing your note…" oninput="updateNoteWordCount()">${esc(x.note || '')}</textarea>
+      </div>
+
+      <div class="note-editor-foot">
+        <span id="noteEditorStats" class="note-editor-stats num"></span>
+        <div class="note-editor-foot-actions">
+          <button type="button" class="mini" onclick="copyNoteText()" title="Copy note">${navIcon('Copy', 13)} Copy</button>
+          <button type="button" class="mini" onclick="printNoteSheet()" title="Print or save PDF">${navIcon('Printer', 13)} Print</button>
+          ${existing ? `<button type="button" class="mini" onclick="removeItem('${id}')">Delete</button>` : ''}
+          <button type="submit" class="primary">Save note</button>
+        </div>
+      </div>
+    </form>`;
+
+  if (!wasOpen) {
+    m.showModal();
+    pushBackState({ daynouraOverlay: 'modal', view });
+  }
+  updateNoteWordCount();
+
+  $('noteEditorForm').onsubmit = (e) => {
+    e.preventDefault();
+    const a = Object.fromEntries(new FormData(e.target));
+    const name = String(a.name || '').trim().slice(0, 160);
+    if (!name) return;
+    const cleanDate = safeDate(a.date) ? String(a.date) : today();
+    const cleanTag = String(a.tag || '').trim().slice(0, 64);
+    const cleanBody = String(a.note || '').slice(0, 10000);
+    const o = {
+      ...x,
+      id: existing?.id || uid(),
+      kind: 'Notebook',
+      name,
+      date: cleanDate,
+      time: existing?.time || '',
+      tag: cleanTag,
+      unit: encodeNoteTint(noteDraftTint),
+      checked: Boolean(noteDraftPinned),
+      note: cleanBody,
+      target: 100,
+      value: 0,
+      rate: 20,
+    };
+    if (existing) Object.assign(existing, o);
+    else db.items.push(o);
+    closePop();
+    toast('Saved · Notes');
+    commit();
+  };
+}
+
 function shelf() {
   const a = items('Library');
   const reading = a.filter((x) => (Number(x.value) || 0) < (Number(x.target) || 1));
@@ -3694,20 +4253,21 @@ function updateReview(k, fieldName, value) {
 
 function wheel() {
   const a = items('Goals');
+  const books = items('Library');
   const p = (i, r) => [200 + r * Math.cos((i * Math.PI) / 3), 200 + r * Math.sin((i * Math.PI) / 3)];
-  const labels = ['Habits', 'Goals', 'To-do', 'Journal', 'Vision', 'Today'];
+  const labels = ['Habits', 'Goals', 'To-do', 'Journal', 'Library', 'Today'];
   const subs = [
     `${num(date)} of ${hab(date).length}`,
     `${Math.round(a.reduce((s, x) => s + pct(x.value, x.target), 0) / (a.length || 1))}%`,
     `${items('Tasks').filter((x) => !x.checked).length} open`,
     day.note ? 'Written' : 'Open',
-    `${items('Dreams').length} dreams`,
+    `${books.length} ${books.length === 1 ? 'book' : 'books'}`,
     `${tasks(date).length - complete(tasks(date))} left`,
   ];
   return `<div class="center"><h1>Your ${esc(date.slice(0, 4))}</h1><svg class="wheel" viewBox="0 0 400 400">${labels
     .map((l, i) => {
       const [x, y] = p(i + 0.5, 129);
-      const v = ['Habits', 'Goals', 'Daily plan', 'Journal', 'Dreams', 'Today'][i];
+      const v = ['Habits', 'Goals', 'Daily plan', 'Journal', 'Library', 'Today'][i];
       return `<g role="button" tabindex="0" onclick="go('${v}')" onkeydown="if(event.key==='Enter')this.onclick()"><path fill="${i % 2 ? '#f6cddc' : '#d6c3ef'}" d="M${p(i, 187)}A187 187 0 0 1 ${p(i + 1, 187)}L${p(i + 1, 75)}A75 75 0 0 0 ${p(i, 75)}Z"/><text x="${x}" y="${y}" font-family="Georgia" font-size="19" text-anchor="middle" fill="#412d49">${l}<tspan x="${x}" dy="17" font-size="12">${esc(subs[i])}</tspan></text></g>`;
     })
     .join('')}<circle cx="200" cy="200" r="69" fill="#35213e"/><text x="200" y="209" fill="#fff" font-family="Georgia" text-anchor="middle" font-size="25">Daynoura</text></svg>${btn('Open Today', "go('Today',today())", 'primary')} ${btn('Replay intro', 'render()')}<label><input type="checkbox" onchange="setLaunch(checked)" ${db.launch ? 'checked' : ''}> Play on launch</label></div>`;
@@ -3996,6 +4556,7 @@ function pages() {
             timeline() +
             balance() +
             shelf() +
+            notesCard() +
             sleep() +
             orchard() +
             breathe() +
@@ -4007,8 +4568,6 @@ function pages() {
       return medicinePage();
     case 'Index':
       return intro() + wheel();
-    case 'Dreams':
-      return title('Vision board', btn('＋ Dream', "edit('Dreams')")) + gallery();
     case 'Year':
       return (
         title(esc(date.slice(0, 4))) +
@@ -4037,8 +4596,11 @@ function pages() {
       return weekstrip() + review() + tracker();
     case 'Journal':
       return weekstrip() + grid(journal() + mood());
+    case 'Notes':
+    case 'Notebook':
+      return notesPage();
     case 'Library':
-      return `<div class="library-page">${shelf()}${journal()}${card('Notebook', items('Notebook').sort((a, b) => b.date.localeCompare(a.date)))}</div>`;
+      return `<div class="library-page">${shelf()}${journal()}</div>`;
     case 'Sleep':
       return `<div class="sleep-page">${sleep()}${breathe()}</div>`;
     case 'Orchard':
@@ -4060,8 +4622,9 @@ function pages() {
     case 'Self care':
       return card('Self care', items('Self care').filter((x) => !isMedicineItem(x)).sort((a, b) => a.date.localeCompare(b.date)));
     default: {
-      const sk = sanitizeItemKind(view);
-      return card(sk || 'Tasks', items(sk || 'Tasks').sort((a, b) => a.date.localeCompare(b.date)));
+      const raw = sanitizeItemKind(view);
+      const sk = raw && raw !== 'Dreams' && raw !== 'Projects' ? raw : raw === 'Dreams' || raw === 'Projects' ? 'Goals' : 'Tasks';
+      return card(sk, items(sk).sort((a, b) => a.date.localeCompare(b.date)));
     }
   }
 }
@@ -4469,7 +5032,9 @@ function searchAll(q = '') {
       .map((x) =>
         isMedicineItem(x)
           ? `<p>${btn(esc(x.name), `openMedicineEdit('${safeId(x.id)}')`)} <small>Medicine · ${esc(getMedCategory(medCategoryKey(x)).shortLabel)}</small></p>`
-          : `<p>${btn(esc(x.name), `edit('${sanitizeItemKind(x.kind)}','${safeId(x.id)}')`)} <small>${esc(x.kind)} · ${esc(x.date)}</small></p>`
+          : x.kind === 'Notebook'
+            ? `<p>${btn(esc(x.name), `openNoteEditor('${safeId(x.id)}')`)} <small>${esc([ 'Notes', x.tag, x.date ].filter(Boolean).join(' · '))}</small></p>`
+            : `<p>${btn(esc(x.name), `edit('${sanitizeItemKind(x.kind)}','${safeId(x.id)}')`)} <small>${esc(x.kind)} · ${esc(x.date)}</small></p>`
       )
       .join('') +
       j.map((k) => `<p>${btn(`Journal · ${esc(k)}`, `go('Journal','${k}')`)}</p>`).join('') || '<p>No entries found</p>';
@@ -4478,23 +5043,6 @@ function searchAll(q = '') {
 function findAll() {
   popup('Search planner', '<input type="search" placeholder="Search entries and journals" style="width:100%" autofocus oninput="searchAll(value)"><div id="results"></div>');
   searchAll();
-}
-
-function gallery() {
-  return `<div class="three">${items('Dreams')
-    .map(
-      (x, i) =>
-        `<article style="background:linear-gradient(140deg,color-mix(in srgb,${colors[i % 8]} 32%,var(--card)),var(--card))"><div style="font-size:44px;text-align:center">${['☀', '✈', '♡', '✧', '☾', '⚘'][i % 6]}</div>${entry(x)}${btn('Make a goal', `goalFrom('${safeId(x.id)}')`, 'mini')}</article>`
-    )
-    .join('')}</div>`;
-}
-
-function goalFrom(rawId) {
-  const x = byId(safeId(rawId));
-  if (!x) return;
-  edit('Goals');
-  $('editor').elements.name.value = x.name;
-  $('editor').elements.note.value = x.note;
 }
 
 function streakDays() {
@@ -4517,8 +5065,8 @@ function taskSummary() {
 }
 
 function intro() {
-  return `<div class="introGlow">${items('Dreams')
-    .concat(items('Goals'), items('Tasks'))
+  return `<div class="introGlow">${items('Goals')
+    .concat(items('Tasks'))
     .slice(0, 7)
     .map((x, i) => `<span style="left:${8 + i * 12}%;top:${10 + ((i * 37) % 74)}%">${esc(x.name)}</span>`)
     .join('')}</div>`;
@@ -5095,7 +5643,21 @@ Object.assign(window, {
   finishSetup,
   searchAll,
   findAll,
-  goalFrom,
+  quickSaveNote,
+  setNoteFilter,
+  setNoteSearch,
+  setNoteSort,
+  toggleNotePin,
+  toggleNoteCheckbox,
+  copyNoteItem,
+  openNoteEditor,
+  toggleNoteModalPin,
+  pickNoteTint,
+  applyNoteTemplate,
+  insertNoteChecklistLine,
+  updateNoteWordCount,
+  copyNoteText,
+  printNoteSheet,
   closePop,
   enterGuestMode,
   doLogout,

@@ -53,6 +53,11 @@ const ICON_PATHS = {
   Pause: '<rect x="6.5" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/><rect x="13.5" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/>',
   Droplet: '<path d="M12 3s6.5 6.8 6.5 11.5a6.5 6.5 0 0 1-13 0C5.5 9.8 12 3 12 3Z"/>',
   Medicine: '<path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/>',
+  Notes: '<path d="M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M9 3v18M12 8h4M12 12h4M12 16h3"/>',
+  Pin: '<path d="M12 17v5"/><path d="M9 4h6l1 6 3 2v2H5v-2l3-2 1-6Z"/>',
+  Copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  Printer: '<path d="M6 9V3h12v6"/><rect x="6" y="14" width="12" height="7" rx="1"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/>',
+  ListCheck: '<path d="m4 7 1.5 1.5L8 6M4 13l1.5 1.5L8 12M11 7h9M11 13h9M4 19h16"/>',
 };
 
 export function navIcon(name, size = 18) {
@@ -605,5 +610,130 @@ export function medicineMascotSvg(catKey = 'capsule', state = 'waiting', size = 
     ${medSparksLayer(cat.tint, s === 'happy')}
   </svg>`;
 }
+
+// ============================================================================
+// Ruled Notebook Notes — Paper Tints, Starter Templates & Checklist Helpers
+// ============================================================================
+export const NOTE_TINTS = [
+  { key: 'default', label: 'Paper', swatch: 'var(--card)' },
+  { key: 'ivory', label: 'Warm Cream', swatch: '#f5ebd6' },
+  { key: 'sage', label: 'Sage Wash', swatch: '#dceadb' },
+  { key: 'rose', label: 'Blush Tint', swatch: '#f4dce3' },
+  { key: 'lavender', label: 'Dusk Lavender', swatch: '#e5dff6' },
+];
+
+export const NOTE_TEMPLATES = [
+  {
+    key: 'blank',
+    label: 'Blank page',
+    title: '',
+    tag: '',
+    body: '',
+  },
+  {
+    key: 'braindump',
+    label: 'Brain dump',
+    title: 'Brain dump',
+    tag: 'Ideas',
+    body: 'On my mind right now:\n- \n\nSmall next steps:\n[ ] ',
+  },
+  {
+    key: 'checklist',
+    label: 'Checklist',
+    title: 'Quick checklist',
+    tag: 'Personal',
+    body: '[ ] First item\n[ ] Second item\n[ ] Third item',
+  },
+  {
+    key: 'meeting',
+    label: 'Meeting',
+    title: 'Meeting notes',
+    tag: 'Work',
+    body: 'Topic:\n\nKey takeaways:\n- \n\nFollow-ups:\n[ ] ',
+  },
+  {
+    key: 'study',
+    label: 'Study',
+    title: 'Study summary',
+    tag: 'Study',
+    body: 'Subject:\n\nMain ideas:\n- \n\nQuestions to revisit:\n[ ] ',
+  },
+];
+
+const NOTE_TINT_KEYS = new Set(NOTE_TINTS.map((t) => t.key));
+
+export function parseNoteTint(unit = '') {
+  const raw = String(unit || '').trim().toLowerCase();
+  if (raw.startsWith('tint:')) {
+    const key = raw.slice(5);
+    if (NOTE_TINT_KEYS.has(key)) return key;
+  }
+  return 'default';
+}
+
+export function encodeNoteTint(tintKey = 'default') {
+  const key = NOTE_TINT_KEYS.has(tintKey) ? tintKey : 'default';
+  return key === 'default' ? '' : `tint:${key}`;
+}
+
+const CHECKLIST_RE = /^(\s*(?:[-*]\s+)?)\[( |x|X)\]\s*(.*)$/;
+
+export function parseNoteLines(text = '') {
+  const lines = String(text ?? '').split(/\r?\n/);
+  return lines.map((raw, index) => {
+    const match = raw.match(CHECKLIST_RE);
+    if (match) {
+      return {
+        index,
+        isCheck: true,
+        checked: match[2].toLowerCase() === 'x',
+        prefix: match[1] || '',
+        text: match[3] || '',
+        raw,
+      };
+    }
+    return {
+      index,
+      isCheck: false,
+      checked: false,
+      prefix: '',
+      text: raw,
+      raw,
+    };
+  });
+}
+
+export function toggleNoteChecklistAt(text = '', lineIndex = -1) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const idx = Number(lineIndex);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= lines.length) return String(text ?? '');
+  const match = lines[idx].match(CHECKLIST_RE);
+  if (!match) return String(text ?? '');
+  const nextBox = match[2].toLowerCase() === 'x' ? '[ ]' : '[x]';
+  lines[idx] = `${match[1] || ''}${nextBox}${match[3] ? ` ${match[3]}` : ' '}`.replace(/\s+$/, (m) => (match[3] ? '' : m));
+  return lines.join('\n');
+}
+
+export function noteChecklistStats(text = '') {
+  const parsed = parseNoteLines(text);
+  let total = 0;
+  let done = 0;
+  for (const line of parsed) {
+    if (line.isCheck) {
+      total += 1;
+      if (line.checked) done += 1;
+    }
+  }
+  return { total, done };
+}
+
+export function noteWordCount(text = '') {
+  const cleaned = String(text ?? '')
+    .replace(/\[(?: |x|X)\]/g, ' ')
+    .trim();
+  if (!cleaned) return 0;
+  return cleaned.split(/\s+/).length;
+}
+
 
 

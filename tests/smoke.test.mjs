@@ -34,6 +34,14 @@ import {
   nextMedScheduledDate,
   parseMedUnit,
   medicineMascotSvg,
+  NOTE_TINTS,
+  NOTE_TEMPLATES,
+  parseNoteTint,
+  encodeNoteTint,
+  parseNoteLines,
+  toggleNoteChecklistAt,
+  noteChecklistStats,
+  noteWordCount,
 } from '../src/lib/visuals.js';
 
 test('XSS escaping neutralizes HTML, attributes, and script payloads', () => {
@@ -538,5 +546,80 @@ test('All 12 themes (0..11) in both Light and Dark mode validate and round-trip 
   }
 });
 
+test('Sidebar categories are cleanly grouped without Dreams or redundant clutter', () => {
+  const mainJs = fs.readFileSync(path.join(process.cwd(), 'src', 'main.js'), 'utf8');
+  const groupsMatch = mainJs.match(/const groups = (\{[\s\S]*?\n\});/);
+  assert.ok(groupsMatch, 'Expected groups object in src/main.js');
+  const groupsBlock = groupsMatch[1];
 
+  for (const groupName of ['Planner', 'Growth', 'Wellness', "'Notes & Books'", 'Settings']) {
+    assert.ok(groupsBlock.includes(groupName), `Expected sidebar group ${groupName}`);
+  }
+  assert.ok(groupsBlock.includes("'Notes'"), 'Expected Notes section in sidebar');
+  for (const removed of ["'Dreams'", "'Projects'", "'Index'", "'Daily plan'", "'Notebook'", "'Breathe'"]) {
+    assert.ok(!groupsBlock.includes(removed), `Did not expect redundant sidebar item ${removed}`);
+  }
+
+  const quickMatch = mainJs.match(/function quick\(\) \{[\s\S]*?\n\}/);
+  assert.ok(quickMatch, 'Expected quick() modal builder in src/main.js');
+  assert.ok(!quickMatch[0].includes("'Dreams'"), 'quick() must not expose Dreams');
+  assert.ok(!quickMatch[0].includes("'Projects'"), 'quick() must not expose Projects');
+  assert.ok(quickMatch[0].includes('openNoteEditor()'), 'quick() must expose Note shortcut');
+});
+
+test('Notes paper tints, starter templates, checklist toggling, and Supabase round-trip work cleanly', () => {
+  assert.equal(NOTE_TINTS.length, 5);
+  assert.ok(NOTE_TEMPLATES.length >= 4);
+
+  assert.equal(encodeNoteTint('default'), '');
+  assert.equal(parseNoteTint(''), 'default');
+  assert.equal(parseNoteTint('legacy-unit'), 'default');
+  for (const t of NOTE_TINTS) {
+    const encoded = encodeNoteTint(t.key);
+    assert.ok(encoded.length <= 40);
+    assert.equal(parseNoteTint(encoded), t.key);
+  }
+
+  const sampleBody = 'Trip ideas\n[ ] Book train\n[x] Pack notebook\nBring pens';
+  const parsed = parseNoteLines(sampleBody);
+  assert.equal(parsed.length, 4);
+  assert.equal(parsed[0].isCheck, false);
+  assert.equal(parsed[1].isCheck, true);
+  assert.equal(parsed[1].checked, false);
+  assert.equal(parsed[2].checked, true);
+
+  assert.deepEqual(noteChecklistStats(sampleBody), { total: 2, done: 1 });
+  assert.equal(noteWordCount(sampleBody), 8);
+
+  const toggled = toggleNoteChecklistAt(sampleBody, 1);
+  assert.deepEqual(noteChecklistStats(toggled), { total: 2, done: 2 });
+  const unchanged = toggleNoteChecklistAt(sampleBody, 0);
+  assert.equal(unchanged, sampleBody);
+
+  const st = createDefaultPlannerState();
+  st.items.push({
+    id: 'n1',
+    kind: 'Notebook',
+    name: 'Morning sketch',
+    date: '2026-12-28',
+    time: '',
+    checked: true,
+    note: toggled,
+    tag: 'Ideas',
+    unit: encodeNoteTint('sage'),
+    target: 100,
+    value: 0,
+    rate: 20,
+  });
+  assert.equal(validatePlannerData(st), true);
+
+  const bundle = buildSupabaseRecordsFromState(st, '2026-12-28T11:00:00.000Z');
+  const restored = buildStateFromSupabaseRows({ plannerItems: bundle.plannerItems });
+  const note = restored.items.find((x) => x.id === 'n1');
+  assert.equal(note?.name, 'Morning sketch');
+  assert.equal(note?.checked, true);
+  assert.equal(note?.tag, 'Ideas');
+  assert.equal(parseNoteTint(note?.unit), 'sage');
+  assert.equal(note?.note, toggled);
+});
 

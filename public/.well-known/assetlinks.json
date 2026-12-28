@@ -1,10 +1,1 @@
-[
-  {
-    "relation": ["delegate_permission/common.handle_all_urls"],
-    "target": {
-      "namespace": "android_app",
-      "package_name": "app.daynoura.planner",
-      "sha256_cert_fingerprints": ["6E:5D:5F:2C:71:83:11:F3:DF:79:8B:B9:B4:79:2C:71:34:86:7D:99:EA:DE:93:80:D9:DC:BE:17:D9:94:08:75"]
-    }
-  }
-]
+[ { "relation": ["delegate_permission/common.handle_all_urls"], "target": { "namespace": "android_app", "package_name": "app.daynoura.planner", "sha256_cert_fingerprints": ["30:22:10:06:D8:81:BA:F3:AD:A9:6D:3A:60:EF:1A:99:64:BE:BF:4E:B2:96:AF:39:33:6F:92:EF:E4:2A:47:60"] } } ]

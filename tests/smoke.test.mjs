@@ -623,3 +623,20 @@ test('Notes paper tints, starter templates, checklist toggling, and Supabase rou
   assert.equal(note?.note, toggled);
 });
 
+test('Today weekstrip includes arbitrary date picker, week shift controls, and horizontal swipe bindings', () => {
+  const mainJs = fs.readFileSync(path.join(process.cwd(), 'src', 'main.js'), 'utf8');
+  const css = fs.readFileSync(path.join(process.cwd(), 'src', 'styles', 'glow.css'), 'utf8');
+
+  assert.match(mainJs, /function weekstrip\(\)/);
+  assert.match(mainJs, /class="week-date-native"/);
+  assert.match(mainJs, /type="date"/);
+  assert.match(mainJs, /shiftWeek\(-7\)/);
+  assert.match(mainJs, /shiftWeek\(7\)/);
+  assert.match(mainJs, /jumpToTodayDate\(\)/);
+  assert.match(mainJs, /function bindDateSwipeHandlers\(\)/);
+  assert.match(mainJs, /id="weekSwipeRow"/);
+  assert.match(css, /\.week-bar-head/);
+  assert.match(css, /\.week-date-native/);
+  assert.match(css, /touch-action:\s*pan-y/);
+});
+

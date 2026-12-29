@@ -231,6 +231,8 @@ let railCollapsed = false;
 let deferredInstallPrompt = null;
 let pwaInstalled = false;
 let handlingPopState = false;
+let weekSlideDir = '';
+let suppressDateSwipeClickUntil = 0;
 
 function isStandalonePwa() {
   if (typeof window === 'undefined') return false;
@@ -570,7 +572,7 @@ function theme() {
   }
 }
 
-function go(v, k = date) {
+function go(v, k = date, preserveScroll = false) {
   closePop();
   closeDrawer();
   const prevView = view;
@@ -585,7 +587,7 @@ function go(v, k = date) {
     pushBackState({ daynouraView: view, date });
   }
   render();
-  window.scrollTo(0, 0);
+  if (!preserveScroll) window.scrollTo(0, 0);
 }
 
 function commit() {
@@ -607,8 +609,21 @@ function shift(n) {
   go(view, iso(d));
 }
 
-function goCurrentView(k) {
-  go(view, k);
+function shiftWeek(days) {
+  const n = Number(days) || 0;
+  if (!n) return;
+  weekSlideDir = n > 0 ? 'next' : 'prev';
+  goCurrentView(add(date, n), true);
+}
+
+function jumpToTodayDate() {
+  const t = today();
+  if (t !== date) weekSlideDir = t > date ? 'next' : 'prev';
+  goCurrentView(t, true);
+}
+
+function goCurrentView(k, preserveScroll = false) {
+  go(view, k, preserveScroll);
 }
 
 function navAuth(v) {
@@ -731,9 +746,162 @@ function setDayField(fieldName, value) {
 }
 
 function weekstrip() {
-  return `<div class="week">${week(date)
-    .map((k) => btn(`<span>${esc(fmt(k, { weekday: 'short' }))}</span>${+k.slice(-2)}`, `goCurrentView('${k}')`, k === date ? 'primary' : 'plain'))
-    .join('')}</div>`;
+  const days = week(date);
+  const t = today();
+  const slideCls = weekSlideDir === 'next' ? ' week-slide-next' : weekSlideDir === 'prev' ? ' week-slide-prev' : '';
+  weekSlideDir = '';
+  const dateLabel = fmt(date, { month: 'short', day: 'numeric', year: 'numeric' });
+  const isToday = date === t;
+
+  return `<div class="week-bar" aria-label="Date navigation">
+    <div class="week-bar-head">
+      <div class="week-jump-group">
+        <label class="week-jump-btn" title="Choose any date">
+          ${navIcon('Month', 15)}
+          <span>${esc(dateLabel)}</span>
+          <span class="week-jump-caret" aria-hidden="true">${navIcon('ChevronRight', 13)}</span>
+          <input type="date" class="week-date-native" value="${esc(date)}" min="1000-01-01" max="9999-12-31" aria-label="Choose any date" onclick="try{this.showPicker?.()}catch{}" onchange="if(value&&validity.valid)goCurrentView(value,true)">
+        </label>
+        ${!isToday ? `<button type="button" class="week-today-btn" onclick="jumpToTodayDate()" title="Back to today">Today</button>` : ''}
+      </div>
+      <div class="week-arrows" role="group" aria-label="Switch weeks">
+        <button type="button" class="week-nav-btn" onclick="shiftWeek(-7)" title="Previous week" aria-label="Previous week">${navIcon('ChevronLeft', 15)}</button>
+        <button type="button" class="week-nav-btn" onclick="shiftWeek(7)" title="Next week" aria-label="Next week">${navIcon('ChevronRight', 15)}</button>
+      </div>
+    </div>
+    <div id="weekSwipeRow" class="week${slideCls}">
+      ${days
+        .map((k) => {
+          const isSelected = k === date;
+          const isCurrentDay = k === t;
+          const cls = [isSelected ? 'primary' : 'plain', isCurrentDay ? 'is-today' : ''].filter(Boolean).join(' ');
+          return `<button type="button" class="${cls}" aria-pressed="${isSelected}" onclick="goCurrentView('${k}',true)"><span>${esc(fmt(k, { weekday: 'short' }))}</span><strong>${+k.slice(-2)}</strong></button>`;
+        })
+        .join('')}
+    </div>
+  </div>`;
+}
+
+function attachHorizontalSwipe(el, { moveEl = el, minDistance = 44, maxDrag = 34, ratio = 1.3, ignoreSelector = '', onSwipe }) {
+  if (!el || typeof onSwipe !== 'function') return;
+  let tracking = false;
+  let lockedHorizontal = false;
+  let startX = 0;
+  let startY = 0;
+  let lastDx = 0;
+
+  const resetVisual = () => {
+    if (!moveEl) return;
+    moveEl.style.transition = '';
+    moveEl.style.transform = '';
+    moveEl.style.opacity = '';
+  };
+
+  el.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length !== 1) return;
+      if (ignoreSelector && e.target?.closest?.(ignoreSelector)) return;
+      tracking = true;
+      lockedHorizontal = false;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      lastDx = 0;
+      if (moveEl) moveEl.style.transition = 'none';
+    },
+    { passive: true }
+  );
+
+  el.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!tracking || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
+      lastDx = dx;
+
+      if (!lockedHorizontal) {
+        if (Math.abs(dy) > 14 && Math.abs(dy) >= Math.abs(dx)) {
+          tracking = false;
+          resetVisual();
+          return;
+        }
+        if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          lockedHorizontal = true;
+        }
+      }
+
+      if (lockedHorizontal && moveEl) {
+        const clamped = Math.max(-maxDrag, Math.min(maxDrag, dx * 0.42));
+        moveEl.style.transform = `translate3d(${clamped}px,0,0)`;
+        moveEl.style.opacity = String(Math.max(0.76, 1 - Math.abs(clamped) / 160));
+      }
+    },
+    { passive: true }
+  );
+
+  const finish = (e) => {
+    if (!tracking) return;
+    tracking = false;
+    const touch = e.changedTouches?.[0];
+    const dx = touch ? touch.clientX - startX : lastDx;
+    const dy = touch ? touch.clientY - startY : 0;
+    resetVisual();
+
+    if (Math.abs(dx) >= minDistance && Math.abs(dx) > Math.abs(dy) * ratio) {
+      suppressDateSwipeClickUntil = Date.now() + 360;
+      onSwipe(dx < 0 ? 1 : -1);
+    }
+    lockedHorizontal = false;
+  };
+
+  el.addEventListener('touchend', finish, { passive: true });
+  el.addEventListener(
+    'touchcancel',
+    () => {
+      tracking = false;
+      lockedHorizontal = false;
+      resetVisual();
+    },
+    { passive: true }
+  );
+}
+
+function bindDateSwipeHandlers() {
+  const weekRow = $('weekSwipeRow');
+  if (weekRow) {
+    weekRow.addEventListener(
+      'click',
+      (ev) => {
+        if (Date.now() < suppressDateSwipeClickUntil) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      },
+      true
+    );
+    attachHorizontalSwipe(weekRow, {
+      moveEl: weekRow,
+      minDistance: 44,
+      maxDrag: 32,
+      ratio: 1.25,
+      onSwipe: (dir) => shiftWeek(dir * 7),
+    });
+  }
+
+  if (view === 'Today') {
+    const heroSection = document.querySelector('.hero-wrap > section');
+    if (heroSection) {
+      attachHorizontalSwipe(heroSection, {
+        moveEl: $('sky'),
+        minDistance: 52,
+        maxDrag: 28,
+        ratio: 1.35,
+        ignoreSelector: 'button, input, select, a, .hero-dock',
+        onSwipe: (dir) => shiftWeek(dir),
+      });
+    }
+  }
 }
 
 // ============================================================================
@@ -831,6 +999,7 @@ function render() {
   if ($('art')) startArt();
   if ($('arc')) sleepControl();
   if (view === 'Account') bindAccountHandlers();
+  bindDateSwipeHandlers();
   tick();
 }
 
@@ -5586,6 +5755,8 @@ Object.assign(window, {
   setLaunch,
   setDayField,
   shift,
+  shiftWeek,
+  jumpToTodayDate,
   quick,
   edit,
   removeItem,

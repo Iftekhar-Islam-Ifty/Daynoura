@@ -290,8 +290,46 @@ canvas{display:block;width:100%;height:100%;position:absolute;inset:0;z-index:0}
 .theme-swatch-name{display:block;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* Preserved existing planner components (enhanced subtly for Phase 1 harmony) */
+.week-bar{margin:12px 0 14px;display:flex;flex-direction:column;gap:8px}
+.week-bar-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap}
+.week-jump-group{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.week-jump-btn{
+  position:relative;overflow:hidden;
+  display:inline-flex;align-items:center;gap:7px;min-height:36px;padding:6px 12px;
+  border-radius:12px;background:var(--card);border:var(--line);
+  font-size:13px;font-weight:600;color:var(--ink);cursor:pointer;white-space:nowrap;
+  box-shadow:0 2px 8px color-mix(in srgb,var(--ink) 4%,transparent);
+  transition:border-color .16s var(--ease),background-color .16s var(--ease);
+}
+.week-jump-btn:hover,.week-jump-btn:focus-within{border-color:color-mix(in srgb,var(--accent) 48%,transparent);background:var(--soft)}
+.week-jump-caret{display:inline-flex;align-items:center;opacity:.68;transform:rotate(90deg)}
+.week-date-native{
+  position:absolute;inset:0;width:100%;height:100%;min-height:0;margin:0;padding:0;border:0;
+  opacity:0;cursor:pointer;appearance:none;-webkit-appearance:none;
+}
+.week-today-btn{
+  min-height:36px;padding:6px 12px;border-radius:12px;border:0;
+  background:var(--soft);color:var(--accent);font-size:12.5px;font-weight:600;white-space:nowrap;
+}
+.week-today-btn:hover{filter:brightness(.97)}
+.week-arrows{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+.week-nav-btn{
+  width:36px;height:36px;min-height:36px;padding:0;border-radius:11px;
+  display:inline-flex;align-items:center;justify-content:center;
+  background:var(--card);border:var(--line);color:var(--dim);
+}
+.week-nav-btn:hover{color:var(--ink);background:var(--soft);border-color:color-mix(in srgb,var(--accent) 42%,transparent)}
 .week,.calendar{grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
-.week button{padding:8px 5px;font-size:15px;border-radius:14px;font-variant-numeric:tabular-nums;background:var(--card);border:var(--line)}
+.week{margin:0;touch-action:pan-y;user-select:none;-webkit-user-select:none;will-change:transform,opacity}
+.hero-wrap > section{touch-action:pan-y}
+.week.week-slide-next{animation:weekSlideNext .2s var(--ease) both}
+.week.week-slide-prev{animation:weekSlidePrev .2s var(--ease) both}
+@keyframes weekSlideNext{from{opacity:.55;transform:translate3d(18px,0,0)}to{opacity:1;transform:translate3d(0,0,0)}}
+@keyframes weekSlidePrev{from{opacity:.55;transform:translate3d(-18px,0,0)}to{opacity:1;transform:translate3d(0,0,0)}}
+.week button{position:relative;padding:8px 5px;font-size:15px;border-radius:14px;font-variant-numeric:tabular-nums;background:var(--card);border:var(--line);transition:transform .14s var(--ease),background-color .16s var(--ease),border-color .16s var(--ease)}
+.week button strong{display:block;font-weight:600;line-height:1.2}
+.week button.is-today:not(.primary){border-color:color-mix(in srgb,var(--accent) 46%,transparent);color:var(--accent)}
+.week button.is-today:not(.primary)::after{content:'';position:absolute;left:50%;bottom:4px;transform:translateX(-50%);width:4px;height:4px;border-radius:50%;background:var(--accent)}
 .week button.primary{background:var(--accent);color:var(--bg);border-color:transparent;box-shadow:0 6px 16px color-mix(in srgb,var(--accent) 28%,transparent)}
 .week span{display:block;font-size:11px;opacity:.85}
 .calendar button{text-align:left;min-height:85px;padding:8px;overflow:hidden;border-radius:14px;background:var(--card)}
@@ -1728,8 +1766,12 @@ textarea.note-editor-textarea:focus{outline:none}
   .calendar b{font-size:11px}
   .calendar button{min-height:54px;padding:4px 3px;font-size:12px;display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:2px;border-radius:10px}
   .calendar small{font-size:9.5px;line-height:1.2}
+  .week-bar{margin:10px 0 14px;gap:7px}
+  .week-jump-btn{min-height:38px;padding:6px 11px;font-size:12.5px}
+  .week-today-btn{min-height:38px;padding:6px 10px;font-size:12px}
+  .week-nav-btn{width:38px;height:38px;min-height:38px}
   .week{gap:4px}
-  .week button{padding:6px 2px;font-size:13px;border-radius:12px}
+  .week button{padding:7px 2px 9px;font-size:13px;border-radius:12px}
   .week span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px}
   .track{height:156px}
   .track button{max-width:48%;min-height:24px;padding:3px 7px;font-size:11px}

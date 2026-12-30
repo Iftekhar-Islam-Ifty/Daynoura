@@ -824,6 +824,59 @@ export function calcSheetLineMetrics(linesCount = NOTEBOOK_DEFAULT_LINES, target
   return { lines, lineHeight, fontSize, sheetHeight };
 }
 
+export const NOTEBOOK_FONTS = [
+  { key: 'serif', label: 'Book Serif' },
+  { key: 'sans', label: 'Clean Sans' },
+  { key: 'hand', label: 'Handwriting' },
+];
 
+const NB_FONT_KEYS = new Set(NOTEBOOK_FONTS.map((f) => f.key));
 
+export function normalizeNotebookFont(key = 'serif') {
+  const k = String(key || '').toLowerCase();
+  return NB_FONT_KEYS.has(k) ? k : 'serif';
+}
+
+export function clampNotebookPageNumber(pageNum, totalPages) {
+  const total = Math.max(1, Math.floor(Number(totalPages) || 1));
+  const raw = Math.floor(Number(pageNum));
+  if (!Number.isFinite(raw) || raw < 1) return 1;
+  return Math.min(total, raw);
+}
+
+export function resolveNotebookResumePage({ savedPageNum = 1, lastEditedPageNum = 0, totalPages = 1 } = {}) {
+  const total = Math.max(1, Math.floor(Number(totalPages) || 1));
+  const edited = Number(lastEditedPageNum);
+  if (Number.isFinite(edited) && edited >= 1) {
+    return clampNotebookPageNumber(edited, total);
+  }
+  return clampNotebookPageNumber(savedPageNum, total);
+}
+
+export function computePaperStackLayers(totalPages = 1, currentIndex = 0) {
+  const total = Math.max(1, Math.floor(Number(totalPages) || 1));
+  const idx = Math.max(0, Math.min(total - 1, Math.floor(Number(currentIndex) || 0)));
+  const remaining = Math.max(0, total - 1 - idx);
+  return Math.min(4, remaining);
+}
+
+export function computeShelfLiftTransform(originRect, targetRect) {
+  if (!originRect || !targetRect) return null;
+  const ow = Number(originRect.width);
+  const oh = Number(originRect.height);
+  const tw = Number(targetRect.width);
+  const th = Number(targetRect.height);
+  if (![ow, oh, tw, th].every((n) => Number.isFinite(n) && n > 10)) return null;
+  const ocx = Number(originRect.left) + ow / 2;
+  const ocy = Number(originRect.top) + oh / 2;
+  const tcx = Number(targetRect.left) + tw / 2;
+  const tcy = Number(targetRect.top) + th / 2;
+  if (![ocx, ocy, tcx, tcy].every(Number.isFinite)) return null;
+  const dx = Math.round(ocx - tcx);
+  const dy = Math.round(ocy - tcy);
+  const sx = Math.max(0.18, Math.min(1, Number((ow / tw).toFixed(3))));
+  const sy = Math.max(0.18, Math.min(1, Number((oh / th).toFixed(3))));
+  const rotateDeg = dx === 0 ? 0 : Math.max(-4, Math.min(4, Number((dx * -0.008).toFixed(2))));
+  return { dx, dy, sx, sy, rotateDeg };
+}
 

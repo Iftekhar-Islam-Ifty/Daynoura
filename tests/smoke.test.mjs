@@ -54,6 +54,12 @@ import {
   isNotebookPageItem,
   isStickyNoteItem,
   calcSheetLineMetrics,
+  NOTEBOOK_FONTS,
+  normalizeNotebookFont,
+  clampNotebookPageNumber,
+  resolveNotebookResumePage,
+  computePaperStackLayers,
+  computeShelfLiftTransform,
 } from '../src/lib/visuals.js';
 
 test('XSS escaping neutralizes HTML, attributes, and script payloads', () => {
@@ -766,4 +772,118 @@ test('Subject notebooks encode cover/style/lines under 40 chars, compute fixed-l
   assert.match(css, /@keyframes nbRealLeafPrev/);
 });
 
+test('Tactile notebook helpers clamp pages, resolve resume target, cap paper stack, and enforce no auto-focus UI contracts', () => {
+  assert.deepEqual(
+    NOTEBOOK_FONTS.map((f) => f.key),
+    ['serif', 'sans', 'hand']
+  );
+  assert.equal(normalizeNotebookFont('hand'), 'hand');
+  assert.equal(normalizeNotebookFont('SERIF'), 'serif');
+  assert.equal(normalizeNotebookFont('unknown'), 'serif');
+
+  assert.equal(clampNotebookPageNumber(0, 5), 1);
+  assert.equal(clampNotebookPageNumber(-3, 5), 1);
+  assert.equal(clampNotebookPageNumber('abc', 5), 1);
+  assert.equal(clampNotebookPageNumber(3.9, 5), 3);
+  assert.equal(clampNotebookPageNumber(99, 5), 5);
+  assert.equal(clampNotebookPageNumber(2, 0), 1);
+
+  assert.equal(resolveNotebookResumePage({ savedPageNum: 2, lastEditedPageNum: 4, totalPages: 6 }), 4);
+  assert.equal(resolveNotebookResumePage({ savedPageNum: 3, lastEditedPageNum: 0, totalPages: 6 }), 3);
+  assert.equal(resolveNotebookResumePage({ savedPageNum: 8, lastEditedPageNum: 9, totalPages: 5 }), 5);
+
+  assert.equal(computePaperStackLayers(1, 0), 0);
+  assert.equal(computePaperStackLayers(3, 0), 2);
+  assert.equal(computePaperStackLayers(3, 2), 0);
+  assert.equal(computePaperStackLayers(20, 0), 4);
+  assert.equal(computePaperStackLayers(5, 99), 0);
+
+  const mainJs = fs.readFileSync(path.join(process.cwd(), 'src', 'main.js'), 'utf8');
+  const css = fs.readFileSync(path.join(process.cwd(), 'src', 'styles', 'glow.css'), 'utf8');
+
+  for (const token of [
+    'nb-closed-cover',
+    'nb-index-panel',
+    'nb-ribbon-bookmark',
+    'setNotebookFont',
+    'openNotebookFromCover',
+    'showNotebookCover',
+    'nbSaveState',
+    'jumpNotebookPageFromInput',
+    'toggleNotebookIndexPanel',
+  ]) {
+    assert.ok(mainJs.includes(token), `Expected ${token} in src/main.js`);
+  }
+
+  for (const token of ['@keyframes nbCoverLift', '@keyframes nbRealCoverClose', '.nb-closed-cover', '.nb-popover-sheet', '.nb-ribbon-bookmark', '100dvh']) {
+    assert.ok(css.includes(token), `Expected ${token} in src/styles/glow.css`);
+  }
+
+  const addPageMatch = mainJs.match(/function addNotebookPage\([\s\S]*?\n\}/);
+  assert.ok(addPageMatch, 'Expected addNotebookPage function in src/main.js');
+  assert.ok(!/\.focus\(/.test(addPageMatch[0]), 'addNotebookPage must never auto-focus the text editor');
+  assert.ok(mainJs.includes('handleNotebookCoverClick'), 'Expected handleNotebookCoverClick in src/main.js');
+  assert.doesNotMatch(mainJs, /onclick="[^"]*suppressNbSwipeClickUntil/);
+});
+
+test('Full-screen notebook focus mode computes clamped FLIP shelf-to-cover lift and enforces A5 & keyboard-safe contracts', () => {
+  assert.equal(computeShelfLiftTransform(null, { left: 0, top: 0, width: 300, height: 420 }), null);
+  assert.equal(computeShelfLiftTransform({ left: 0, top: 0, width: 4, height: 4 }, { left: 0, top: 0, width: 300, height: 420 }), null);
+  assert.equal(computeShelfLiftTransform({ left: 20, top: 40, width: 120, height: 168 }, { left: 0, top: 0, width: 0, height: 0 }), null);
+
+  const lift = computeShelfLiftTransform(
+    { left: 20, top: 600, width: 90, height: 126 },
+    { left: 45, top: 120, width: 300, height: 420 }
+  );
+  assert.ok(lift);
+  assert.equal(Math.round(lift.dx), (20 + 45) - (45 + 150));
+  assert.equal(Math.round(lift.dy), (600 + 63) - (120 + 210));
+  assert.ok(Math.abs(lift.sx - 0.3) < 0.001);
+  assert.ok(Math.abs(lift.sy - 0.3) < 0.001);
+  assert.ok(lift.rotateDeg >= -4 && lift.rotateDeg <= 4);
+
+  const tiny = computeShelfLiftTransform(
+    { left: -500, top: 0, width: 20, height: 20 },
+    { left: 0, top: 0, width: 500, height: 500 }
+  );
+  assert.ok(tiny);
+  assert.equal(tiny.sx, 0.18);
+  assert.equal(tiny.sy, 0.18);
+  assert.ok(tiny.rotateDeg >= -4 && tiny.rotateDeg <= 4);
+
+  const mainJs = fs.readFileSync(path.join(process.cwd(), 'src', 'main.js'), 'utf8');
+  const css = fs.readFileSync(path.join(process.cwd(), 'src', 'styles', 'glow.css'), 'utf8');
+
+  for (const token of [
+    'nb-focus-overlay',
+    'nb-book-frame',
+    'nb-menu-popover',
+    'nb-kb-bar',
+    'toggleNotebookMenu',
+    'closeNotebookPopovers',
+    'dismissNotebookKeyboard',
+    'computeShelfLiftTransform',
+    'nb-menu-font-btn',
+  ]) {
+    assert.ok(mainJs.includes(token), `Expected ${token} in src/main.js`);
+  }
+
+  for (const token of [
+    'body.reading-notebook',
+    'header#topbar',
+    '#bottomNav',
+    'body.nb-kb-open',
+    '.nb-focus-overlay',
+    '.nb-book-frame',
+    '.nb-menu-popover',
+    '.nb-kb-bar',
+    'aspect-ratio:5 / 7',
+  ]) {
+    assert.ok(css.includes(token), `Expected ${token} in src/styles/glow.css`);
+  }
+
+  // setNotebookFont must keep overflow menu font pills in sync
+  const setFontMatch = mainJs.match(/function setNotebookFont\([\s\S]*?\n\}/);
+  assert.ok(setFontMatch && setFontMatch[0].includes('.nb-menu-font-btn'));
+});
 

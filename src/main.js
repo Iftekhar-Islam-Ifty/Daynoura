@@ -32,6 +32,21 @@ import {
   toggleNoteChecklistAt,
   noteChecklistStats,
   noteWordCount,
+  NOTEBOOK_MIN_LINES,
+  NOTEBOOK_MAX_LINES,
+  NOTEBOOK_DEFAULT_LINES,
+  NOTEBOOK_COVERS,
+  PAPER_STYLES,
+  clampNotebookLines,
+  getNotebookCover,
+  encodeNotebookUnit,
+  parseNotebookUnit,
+  encodeNotebookPageUnit,
+  parseNotebookPageUnit,
+  isNotebookCoverItem,
+  isNotebookPageItem,
+  isStickyNoteItem,
+  calcSheetLineMetrics,
 } from './lib/visuals.js';
 import {
   esc,
@@ -225,6 +240,15 @@ let noteSearch = '';
 let noteSort = 'newest';
 let noteDraftPinned = false;
 let noteDraftTint = 'default';
+let stickyQuickTint = 'default';
+let activeNotebookId = '';
+let activeNotebookPageIndex = 0;
+let notebookFlipDir = '';
+let nbTurningSnapshot = null;
+let nbLeafCleanupTimer = null;
+let notebookSettingsOpen = false;
+let nbSaveTimer = null;
+let suppressNbSwipeClickUntil = 0;
 let setupThemeTouched = false;
 let seenMinute = `${new Date().getHours()}:${new Date().getMinutes()}`;
 let railCollapsed = false;
@@ -573,9 +597,14 @@ function theme() {
 }
 
 function go(v, k = date, preserveScroll = false) {
+  flushActiveNotebookPage(true);
   closePop();
   closeDrawer();
   const prevView = view;
+  if (v !== 'Notes') {
+    activeNotebookId = '';
+    notebookSettingsOpen = false;
+  }
   // Protect planner views when signed out and not in explicit local guest mode
   if (!PUBLIC_VIEWS.has(v) && !isProtectedAccessAllowed()) {
     view = 'Landing';
@@ -919,6 +948,7 @@ function render() {
   document.body.classList.toggle('public-mode', isPublic);
   document.body.classList.toggle('rail-collapsed', !isPublic && railCollapsed);
   document.body.classList.toggle('view-today', !isPublic && view === 'Today');
+  document.body.classList.toggle('reading-notebook', !isPublic && view === 'Notes' && Boolean(activeNotebookId && byId(activeNotebookId)));
 
   if (isPublic) {
     $('side').innerHTML = '';
@@ -949,7 +979,7 @@ function render() {
           `<small>${esc(g)}</small>` +
           a
             .map((v) =>
-              `<button type="button" class="${v === view ? 'active' : ''}" onclick="go('${v}'${v === 'Today' ? ',today()' : ''})" title="${esc(v)}"><span class="nav-ico">${navIcon(v, 18)}</span><span class="nav-lbl">${esc(v)}</span></button>`
+              `<button type="button" class="${v === view ? 'active' : ''}" onclick="${v === 'Notes' ? 'activeNotebookId=\'\';notebookSettingsOpen=false;' : ''}go('${v}'${v === 'Today' ? ',today()' : ''})" title="${esc(v)}"><span class="nav-ico">${navIcon(v, 18)}</span><span class="nav-lbl">${esc(v)}</span></button>`
             )
             .join('')
       )
@@ -999,6 +1029,7 @@ function render() {
   if ($('art')) startArt();
   if ($('arc')) sleepControl();
   if (view === 'Account') bindAccountHandlers();
+  if (view === 'Notes' && activeNotebookId) bindNotebookReaderInteractions();
   bindDateSwipeHandlers();
   tick();
 }
@@ -1901,12 +1932,24 @@ async function removeItem(rawId) {
   if (!id) return;
   const target = byId(id);
   if (!target) return;
-  const ok = await askConfirm('Delete entry', 'Delete this entry from your planner?', 'Delete', true);
+  const isCover = isNotebookCoverItem(target);
+  const childPages = isCover ? getNotebookPages(id) : [];
+  const msg = isCover
+    ? `Delete "${target.name || 'this notebook'}" and all ${childPages.length} ${childPages.length === 1 ? 'page' : 'pages'} inside it?`
+    : 'Delete this entry from your planner?';
+  const ok = await askConfirm(isCover ? 'Delete notebook' : 'Delete entry', msg, 'Delete', true);
   if (!ok) return;
-  db.items = db.items.filter((x) => x.id !== id);
+  const removedIds = new Set([id, ...childPages.map((p) => p.id)]);
+  db.items = db.items.filter((x) => !removedIds.has(x.id));
+  if (activeNotebookId === id) {
+    activeNotebookId = '';
+    notebookSettingsOpen = false;
+  }
   commit();
   if (currentUser) {
-    deleteRemoteItemByClientId(target.kind, id, currentUser.id).catch(() => {});
+    for (const delId of removedIds) {
+      deleteRemoteItemByClientId(target.kind, delId, currentUser.id).catch(() => {});
+    }
   }
 }
 
@@ -3468,10 +3511,635 @@ function balance() {
 }
 
 // ============================================================================
-// Ruled Notebook Notes (Sidebar Notes Page, Today Shortcut & Sheet Editor)
+// Sticky Notes Desk & Subject Notebooks (Real Pages, Custom Lines & Swipes)
 // ============================================================================
 function getNoteItems() {
-  return items('Notebook');
+  return items('Notebook').filter(isStickyNoteItem);
+}
+
+function getNotebookCovers() {
+  return items('Notebook')
+    .filter(isNotebookCoverItem)
+    .sort((a, b) => Number(Boolean(b.checked)) - Number(Boolean(a.checked)) || String(b.date || '').localeCompare(String(a.date || '')) || String(a.name || '').localeCompare(String(b.name || '')));
+}
+
+function getNotebookPages(notebookId) {
+  const cleanId = safeId(notebookId);
+  if (!cleanId) return [];
+  return items('Notebook')
+    .filter((x) => isNotebookPageItem(x) && parseNotebookPageUnit(x.unit) === cleanId)
+    .sort((a, b) => (Number(a.value) || 0) - (Number(b.value) || 0) || String(a.id).localeCompare(String(b.id)));
+}
+
+function getNotebookConfig(nb) {
+  return parseNotebookUnit(nb?.unit) || { cover: 'cocoa', style: 'margin', lines: NOTEBOOK_DEFAULT_LINES, tint: 'default' };
+}
+
+function flushActiveNotebookPage(quietSave = false) {
+  if (nbSaveTimer) {
+    clearTimeout(nbSaveTimer);
+    nbSaveTimer = null;
+  }
+  if (!activeNotebookId) return false;
+  const titleEl = $('nbPageTitleInput');
+  const bodyEl = $('nbPageTextarea');
+  if (!bodyEl && !titleEl) return false;
+  const pagesList = getNotebookPages(activeNotebookId);
+  const page = pagesList[activeNotebookPageIndex];
+  if (!page) return false;
+  const nextTitle = titleEl ? String(titleEl.value || '').trim().slice(0, 160) : page.name;
+  const nextBody = bodyEl ? String(bodyEl.value || '').slice(0, 10000) : page.note;
+  if (nextTitle !== page.name || nextBody !== page.note) {
+    page.name = nextTitle;
+    page.note = nextBody;
+    page.date = safeDate(date) ? date : page.date || today();
+    if (quietSave) save();
+    return true;
+  }
+  return false;
+}
+
+function updateNbOverflowUi() {
+  const bodyEl = $('nbPageTextarea');
+  const promptEl = $('nbOverflowPrompt');
+  const wordsEl = $('nbPageWords');
+  if (wordsEl && bodyEl) {
+    const wc = noteWordCount(bodyEl.value || '');
+    wordsEl.textContent = `${wc} ${wc === 1 ? 'word' : 'words'}`;
+  }
+  if (!bodyEl || !promptEl) return;
+  const overflow = bodyEl.scrollHeight > bodyEl.clientHeight + 4;
+  promptEl.hidden = !overflow;
+}
+
+function scheduleActivePageSave() {
+  updateNbOverflowUi();
+  if (nbSaveTimer) clearTimeout(nbSaveTimer);
+  nbSaveTimer = setTimeout(() => {
+    flushActiveNotebookPage(true);
+  }, 420);
+}
+
+function createNotebookRecord({
+  name = 'Everyday',
+  tag = 'Personal',
+  cover = 'cocoa',
+  style = 'margin',
+  lines = NOTEBOOK_DEFAULT_LINES,
+  tint = 'default',
+  firstTitle = '',
+  firstBody = '',
+} = {}) {
+  const nbId = uid();
+  const todayIso = safeDate(date) ? date : today();
+  const nbCover = {
+    id: nbId,
+    kind: 'Notebook',
+    name: String(name || 'Notebook').trim().slice(0, 160) || 'Notebook',
+    date: todayIso,
+    time: '',
+    checked: false,
+    note: '',
+    tag: String(tag || '').trim().slice(0, 64),
+    unit: encodeNotebookUnit({ cover, style, lines, tint }),
+    target: 100,
+    value: 1,
+    rate: 20,
+  };
+  const page1 = {
+    id: uid(),
+    kind: 'Notebook',
+    name: String(firstTitle || '').trim().slice(0, 160),
+    date: todayIso,
+    time: '',
+    checked: false,
+    note: String(firstBody || '').slice(0, 10000),
+    tag: '',
+    unit: encodeNotebookPageUnit(nbId),
+    target: 100,
+    value: 1,
+    rate: 20,
+  };
+  db.items.push(nbCover, page1);
+  return nbCover;
+}
+
+function startEverydayNotebook() {
+  const nb = createNotebookRecord({
+    name: 'Everyday Notebook',
+    tag: 'Personal',
+    cover: 'cocoa',
+    style: 'margin',
+    lines: 18,
+    tint: 'ivory',
+  });
+  save();
+  openNotebook(nb.id, 0);
+}
+
+function openNotebook(rawId, targetPageIndex = null) {
+  flushActiveNotebookPage(true);
+  if ($('modal')?.open) closePop();
+  const id = safeId(rawId);
+  const nb = id ? byId(id) : null;
+  if (!nb || !isNotebookCoverItem(nb)) return;
+
+  let pagesList = getNotebookPages(id);
+  if (!pagesList.length) {
+    db.items.push({
+      id: uid(),
+      kind: 'Notebook',
+      name: '',
+      date: safeDate(date) ? date : today(),
+      time: '',
+      checked: false,
+      note: '',
+      tag: '',
+      unit: encodeNotebookPageUnit(id),
+      target: 100,
+      value: 1,
+      rate: 20,
+    });
+    save();
+    pagesList = getNotebookPages(id);
+  }
+
+  const savedIdx = Math.max(0, Math.min(pagesList.length - 1, (Math.round(Number(nb.value)) || 1) - 1));
+  const nextIdx =
+    targetPageIndex != null && Number.isInteger(Number(targetPageIndex))
+      ? Math.max(0, Math.min(pagesList.length - 1, Number(targetPageIndex)))
+      : savedIdx;
+
+  activeNotebookId = id;
+  activeNotebookPageIndex = nextIdx;
+  notebookFlipDir = 'open';
+  nbTurningSnapshot = null;
+  notebookSettingsOpen = false;
+  if (view !== 'Notes') view = 'Notes';
+  pushBackState({ daynouraView: 'Notes', date, notebookId: id });
+  render();
+  window.scrollTo(0, 0);
+}
+
+function openNotebookFromToday(rawId) {
+  view = 'Notes';
+  openNotebook(rawId);
+}
+
+function closeNotebook() {
+  flushActiveNotebookPage(true);
+  if (nbLeafCleanupTimer) {
+    clearTimeout(nbLeafCleanupTimer);
+    nbLeafCleanupTimer = null;
+  }
+  activeNotebookId = '';
+  notebookSettingsOpen = false;
+  notebookFlipDir = '';
+  nbTurningSnapshot = null;
+  render();
+  window.scrollTo(0, 0);
+}
+
+function captureNbPageSnapshot(nb, page, idx, total, dir) {
+  if (!nb || !page) return null;
+  const cfg = getNotebookConfig(nb);
+  const metrics = calcSheetLineMetrics(cfg.lines);
+  return {
+    dir,
+    title: String(page.name || ''),
+    note: String(page.note || ''),
+    pageNum: idx + 1,
+    totalPages: total,
+    dateStr: safeDate(page.date) ? fmt(page.date, { month: 'short', day: 'numeric' }) : '',
+    bookmarked: Boolean(page.checked),
+    style: cfg.style,
+    tint: cfg.tint,
+    lines: metrics.lines,
+    lineHeight: metrics.lineHeight,
+    fontSize: metrics.fontSize,
+    sheetHeight: metrics.sheetHeight,
+    wordCount: noteWordCount(page.note || ''),
+  };
+}
+
+function flipNotebookPage(delta) {
+  const nb = byId(activeNotebookId);
+  if (!nb) return;
+  flushActiveNotebookPage(true);
+  const pagesList = getNotebookPages(nb.id);
+  if (!pagesList.length) return;
+  const target = activeNotebookPageIndex + Number(delta || 0);
+  if (target < 0) return;
+  if (target >= pagesList.length) {
+    addNotebookPage(true);
+    return;
+  }
+  const dir = delta > 0 ? 'next' : 'prev';
+  nbTurningSnapshot = captureNbPageSnapshot(nb, pagesList[activeNotebookPageIndex], activeNotebookPageIndex, pagesList.length, dir);
+  activeNotebookPageIndex = target;
+  nb.value = target + 1;
+  notebookFlipDir = dir;
+  save();
+  render();
+}
+
+function goNotebookPage(idx) {
+  const nb = byId(activeNotebookId);
+  if (!nb) return;
+  flushActiveNotebookPage(true);
+  const pagesList = getNotebookPages(nb.id);
+  const next = Math.max(0, Math.min(pagesList.length - 1, Number(idx) || 0));
+  if (next === activeNotebookPageIndex) return;
+  const dir = next > activeNotebookPageIndex ? 'next' : 'prev';
+  nbTurningSnapshot = captureNbPageSnapshot(nb, pagesList[activeNotebookPageIndex], activeNotebookPageIndex, pagesList.length, dir);
+  notebookFlipDir = dir;
+  activeNotebookPageIndex = next;
+  nb.value = next + 1;
+  save();
+  render();
+}
+
+function addNotebookPage(afterCurrent = true) {
+  const nb = byId(activeNotebookId);
+  if (!nb) return;
+  flushActiveNotebookPage(false);
+  const pagesList = getNotebookPages(nb.id);
+  nbTurningSnapshot = captureNbPageSnapshot(nb, pagesList[activeNotebookPageIndex], activeNotebookPageIndex, pagesList.length, 'next');
+  const insertAt = afterCurrent ? activeNotebookPageIndex + 1 : pagesList.length;
+
+  pagesList.forEach((p, idx) => {
+    p.value = idx >= insertAt ? idx + 2 : idx + 1;
+  });
+
+  db.items.push({
+    id: uid(),
+    kind: 'Notebook',
+    name: '',
+    date: safeDate(date) ? date : today(),
+    time: '',
+    checked: false,
+    note: '',
+    tag: '',
+    unit: encodeNotebookPageUnit(nb.id),
+    target: 100,
+    value: insertAt + 1,
+    rate: 20,
+  });
+
+  activeNotebookPageIndex = insertAt;
+  nb.value = insertAt + 1;
+  notebookFlipDir = 'next';
+  toast(`Page ${insertAt + 1} added`);
+  commit();
+  setTimeout(() => {
+    const bodyEl = $('nbPageTextarea');
+    if (bodyEl) bodyEl.focus();
+  }, 40);
+}
+
+async function deleteCurrentNotebookPage() {
+  const nb = byId(activeNotebookId);
+  if (!nb) return;
+  const pagesList = getNotebookPages(nb.id);
+  const target = pagesList[activeNotebookPageIndex];
+  if (!target) return;
+  if (pagesList.length <= 1) {
+    const ok = await askConfirm('Clear page', 'Clear everything on this page?', 'Clear', true);
+    if (!ok) return;
+    target.name = '';
+    target.note = '';
+    target.checked = false;
+    commit();
+    return;
+  }
+  const ok = await askConfirm('Delete page', `Delete Page ${activeNotebookPageIndex + 1} from "${nb.name}"?`, 'Delete', true);
+  if (!ok) return;
+  db.items = db.items.filter((x) => x.id !== target.id);
+  const remaining = getNotebookPages(nb.id);
+  remaining.forEach((p, idx) => {
+    p.value = idx + 1;
+  });
+  activeNotebookPageIndex = Math.max(0, Math.min(remaining.length - 1, activeNotebookPageIndex));
+  nb.value = activeNotebookPageIndex + 1;
+  commit();
+  if (currentUser) {
+    deleteRemoteItemByClientId('Notebook', target.id, currentUser.id).catch(() => {});
+  }
+}
+
+function toggleNotebookPageBookmark() {
+  flushActiveNotebookPage(false);
+  const pagesList = getNotebookPages(activeNotebookId);
+  const page = pagesList[activeNotebookPageIndex];
+  if (!page) return;
+  page.checked = !page.checked;
+  toast(page.checked ? 'Page bookmarked' : 'Bookmark removed');
+  commit();
+}
+
+function toggleNotebookPin(rawId) {
+  const id = safeId(rawId);
+  const nb = id ? byId(id) : null;
+  if (!nb || !isNotebookCoverItem(nb)) return;
+  nb.checked = !nb.checked;
+  toast(nb.checked ? 'Notebook pinned' : 'Notebook unpinned');
+  commit();
+}
+
+function toggleNotebookSettingsPanel() {
+  flushActiveNotebookPage(true);
+  notebookSettingsOpen = !notebookSettingsOpen;
+  render();
+}
+
+function updateActiveNotebookPaper(partial = {}) {
+  const nb = byId(activeNotebookId);
+  if (!nb || !isNotebookCoverItem(nb)) return;
+  const cur = getNotebookConfig(nb);
+  const next = {
+    cover: partial.cover ?? cur.cover,
+    style: partial.style ?? cur.style,
+    lines: partial.lines != null ? clampNotebookLines(partial.lines) : cur.lines,
+    tint: partial.tint ?? cur.tint,
+  };
+  nb.unit = encodeNotebookUnit(next);
+
+  const sheet = $('nbActiveSheet');
+  if (sheet) {
+    const metrics = calcSheetLineMetrics(next.lines);
+    sheet.setAttribute('data-paper-style', next.style);
+    sheet.setAttribute('data-note-tint', next.tint);
+    sheet.style.setProperty('--nb-lines', String(metrics.lines));
+    sheet.style.setProperty('--nb-line-h', `${metrics.lineHeight}px`);
+    sheet.style.setProperty('--nb-font-size', `${metrics.fontSize}px`);
+    sheet.style.setProperty('--nb-sheet-h', `${metrics.sheetHeight}px`);
+    const covObj = getNotebookCover(next.cover);
+    const stageWrap = $('nbReaderWrap');
+    if (stageWrap) {
+      stageWrap.style.setProperty('--nb-cover', covObj.cover);
+      stageWrap.style.setProperty('--nb-spine', covObj.spine);
+    }
+  }
+
+  const countLbl = $('nbLinesValueLbl');
+  if (countLbl) countLbl.textContent = `${next.lines} lines`;
+  const rangeEl = $('nbLinesSlider');
+  if (rangeEl && Number(rangeEl.value) !== next.lines) rangeEl.value = String(next.lines);
+  const topMetaEl = $('nbReaderSub');
+  if (topMetaEl) {
+    const styleName = PAPER_STYLES.find((p) => p.key === next.style)?.label || 'Ruled';
+    topMetaEl.textContent = [nb.tag || 'General', `${next.lines} lines`, styleName].filter(Boolean).join(' · ');
+  }
+  const btnLbl = $('nbPaperBtnLbl');
+  if (btnLbl) btnLbl.textContent = `${next.lines} lines`;
+
+  document.querySelectorAll('.nb-preset-chip').forEach((b) => {
+    b.classList.toggle('is-on', Number(b.dataset.lines) === next.lines);
+  });
+  document.querySelectorAll('.nb-style-chip').forEach((b) => {
+    b.classList.toggle('is-on', b.dataset.style === next.style);
+  });
+  document.querySelectorAll('.nb-tint-dot').forEach((b) => {
+    const on = b.dataset.noteTint === next.tint;
+    b.classList.toggle('is-on', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  document.querySelectorAll('.nb-cover-dot').forEach((b) => {
+    const on = b.dataset.cover === next.cover;
+    b.classList.toggle('is-on', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+
+  save();
+  updateNbOverflowUi();
+}
+
+function stepActiveNotebookLines(delta) {
+  const nb = byId(activeNotebookId);
+  if (!nb) return;
+  const cur = getNotebookConfig(nb);
+  updateActiveNotebookPaper({ lines: cur.lines + Number(delta || 0) });
+}
+
+function randomizeActiveNotebookLines() {
+  const nb = byId(activeNotebookId);
+  if (!nb) return;
+  const cur = getNotebookConfig(nb).lines;
+  let picked = cur;
+  for (let i = 0; i < 6 && picked === cur; i++) {
+    picked = 8 + Math.floor(Math.random() * 27); // 8..34 lines
+  }
+  updateActiveNotebookPaper({ lines: picked });
+  toast(`Set to ${picked} lines per page`);
+}
+
+function openCreateNotebookModal(rawId = '') {
+  const id = rawId ? safeId(rawId) : '';
+  const existing = id ? byId(id) : null;
+  const isEdit = Boolean(existing && isNotebookCoverItem(existing));
+  const cfg = isEdit ? getNotebookConfig(existing) : { cover: 'cocoa', style: 'margin', lines: 18, tint: 'ivory' };
+
+  let draftCover = cfg.cover;
+  let draftStyle = cfg.style;
+  let draftTint = cfg.tint;
+
+  const m = $('modal');
+  const wasOpen = Boolean(m.open);
+  m.className = 'big';
+  m.removeAttribute('data-note-tint');
+  m.innerHTML = `
+    <form id="nbModalForm" class="nb-create-form">
+      <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+        <h3 style="margin:0">${isEdit ? 'Notebook settings' : 'New subject notebook'}</h3>
+        <button type="button" class="note-ico-btn" onclick="closePop()" aria-label="Close">✕</button>
+      </div>
+      <div class="nb-form-grid">
+        <label>Notebook title
+          <input name="name" type="text" maxlength="120" required placeholder="e.g. Biology, Work Log, Sketchbook" value="${esc(isEdit ? existing.name : '')}">
+        </label>
+        <label>Subject
+          <input name="tag" type="text" maxlength="64" placeholder="e.g. Study, Work, Personal" value="${esc(isEdit ? existing.tag : '')}">
+        </label>
+      </div>
+
+      <div class="nb-form-group">
+        <span class="nb-form-lbl">Cover color</span>
+        <div class="nb-swatches-row">
+          ${NOTEBOOK_COVERS.map((c) => `<button type="button" class="nb-cover-dot ${c.key === draftCover ? 'is-on' : ''}" data-nb-cover="${esc(c.key)}" style="--cov:${c.cover}" title="${esc(c.label)}" aria-label="${esc(c.label)}"></button>`).join('')}
+        </div>
+      </div>
+
+      <div class="nb-form-group">
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <span class="nb-form-lbl">Lines per page</span>
+          <strong id="nbModalLinesOut" class="num">${cfg.lines} lines</strong>
+        </div>
+        <div class="nb-lines-slider-row">
+          <input id="nbModalLinesSlider" name="lines" type="range" min="${NOTEBOOK_MIN_LINES}" max="${NOTEBOOK_MAX_LINES}" value="${cfg.lines}">
+          <button type="button" id="nbModalRandomBtn" class="mini">Random</button>
+        </div>
+      </div>
+
+      <div class="nb-form-group">
+        <span class="nb-form-lbl">Paper ruling</span>
+        <div class="nb-style-row">
+          ${PAPER_STYLES.map((p) => `<button type="button" class="note-tpl-btn ${p.key === draftStyle ? 'is-on' : ''}" data-nb-style="${esc(p.key)}">${esc(p.label)}</button>`).join('')}
+        </div>
+      </div>
+
+      <div class="nb-form-group">
+        <span class="nb-form-lbl">Paper tint</span>
+        <div class="note-tint-row">
+          ${NOTE_TINTS.map((t) => `<button type="button" class="note-tint-dot ${t.key === draftTint ? 'is-on' : ''}" data-nb-tint="${esc(t.key)}" style="--swatch:${t.swatch}" title="${esc(t.label)}" aria-label="${esc(t.label)}"></button>`).join('')}
+        </div>
+      </div>
+
+      <div class="row" style="justify-content:flex-end;margin-top:8px">
+        ${isEdit ? `<button type="button" class="mini" onclick="removeItem('${id}')">Delete notebook</button>` : ''}
+        <button type="submit" class="primary">${isEdit ? 'Save changes' : 'Open notebook'}</button>
+      </div>
+    </form>`;
+
+  if (!wasOpen) {
+    m.showModal();
+    pushBackState({ daynouraOverlay: 'modal', view });
+  }
+
+  const slider = $('nbModalLinesSlider');
+  const out = $('nbModalLinesOut');
+  if (slider && out) {
+    slider.oninput = () => {
+      out.textContent = `${clampNotebookLines(slider.value)} lines`;
+    };
+  }
+  const rnd = $('nbModalRandomBtn');
+  if (rnd && slider && out) {
+    rnd.onclick = () => {
+      const n = 8 + Math.floor(Math.random() * 27);
+      slider.value = String(n);
+      out.textContent = `${n} lines`;
+    };
+  }
+  m.querySelectorAll('[data-nb-cover]').forEach((b) => {
+    b.onclick = () => {
+      draftCover = b.dataset.nbCover;
+      m.querySelectorAll('[data-nb-cover]').forEach((x) => x.classList.toggle('is-on', x.dataset.nbCover === draftCover));
+    };
+  });
+  m.querySelectorAll('[data-nb-style]').forEach((b) => {
+    b.onclick = () => {
+      draftStyle = b.dataset.nbStyle;
+      m.querySelectorAll('[data-nb-style]').forEach((x) => x.classList.toggle('is-on', x.dataset.nbStyle === draftStyle));
+    };
+  });
+  m.querySelectorAll('[data-nb-tint]').forEach((b) => {
+    b.onclick = () => {
+      draftTint = b.dataset.nbTint;
+      m.querySelectorAll('[data-nb-tint]').forEach((x) => x.classList.toggle('is-on', x.dataset.nbTint === draftTint));
+    };
+  });
+
+  $('nbModalForm').onsubmit = (e) => {
+    e.preventDefault();
+    const a = Object.fromEntries(new FormData(e.target));
+    const titleVal = String(a.name || '').trim().slice(0, 120);
+    if (!titleVal) return;
+    const tagVal = String(a.tag || '').trim().slice(0, 64);
+    const lineVal = clampNotebookLines(a.lines);
+    closePop();
+
+    if (isEdit && existing) {
+      existing.name = titleVal;
+      existing.tag = tagVal;
+      existing.unit = encodeNotebookUnit({ cover: draftCover, style: draftStyle, lines: lineVal, tint: draftTint });
+      commit();
+      toast('Notebook updated');
+    } else {
+      const nb = createNotebookRecord({
+        name: titleVal,
+        tag: tagVal,
+        cover: draftCover,
+        style: draftStyle,
+        lines: lineVal,
+        tint: draftTint,
+      });
+      save();
+      openNotebook(nb.id, 0);
+    }
+  };
+}
+
+function moveStickyToNotebook(rawStickyId) {
+  const id = safeId(rawStickyId);
+  const sticky = id ? byId(id) : null;
+  if (!sticky || !isStickyNoteItem(sticky)) return;
+  const covers = getNotebookCovers();
+
+  const applyMove = (nbId, removeOriginal = false) => {
+    const nb = byId(nbId);
+    if (!nb) return;
+    const pagesList = getNotebookPages(nb.id);
+    const nextNum = pagesList.length + 1;
+    db.items.push({
+      id: uid(),
+      kind: 'Notebook',
+      name: String(sticky.name || '').slice(0, 160),
+      date: safeDate(sticky.date) ? sticky.date : today(),
+      time: '',
+      checked: false,
+      note: String(sticky.note || '').slice(0, 10000),
+      tag: '',
+      unit: encodeNotebookPageUnit(nb.id),
+      target: 100,
+      value: nextNum,
+      rate: 20,
+    });
+    if (removeOriginal) {
+      db.items = db.items.filter((x) => x.id !== sticky.id);
+      if (currentUser) deleteRemoteItemByClientId('Notebook', sticky.id, currentUser.id).catch(() => {});
+    }
+    closePop();
+    save();
+    toast(`Added to ${nb.name}`);
+    openNotebook(nb.id, nextNum - 1);
+  };
+
+  if (!covers.length) {
+    const nb = createNotebookRecord({
+      name: sticky.tag || 'Everyday Notebook',
+      tag: sticky.tag || 'Personal',
+      cover: 'cocoa',
+      style: 'margin',
+      lines: 18,
+      tint: parseNoteTint(sticky.unit),
+      firstTitle: sticky.name,
+      firstBody: sticky.note,
+    });
+    save();
+    toast(`Moved to "${nb.name}"`);
+    openNotebook(nb.id, 0);
+    return;
+  }
+
+  popup(
+    'Add note to notebook',
+    `<p class="dim" style="margin-top:-4px">Copy "${esc(sticky.name || 'Sticky note')}" onto a new page inside:</p>
+     <div class="nb-move-list">
+       ${covers
+         .map((nb) => {
+           const cov = getNotebookCover(getNotebookConfig(nb).cover);
+           const count = getNotebookPages(nb.id).length;
+           return `<button type="button" class="nb-move-item" data-move-nb="${esc(nb.id)}">
+             <span class="nb-move-swatch" style="background:${cov.cover}"></span>
+             <span class="nb-move-info"><strong>${esc(nb.name)}</strong><small>${esc(nb.tag || 'General')} · ${count} ${count === 1 ? 'page' : 'pages'}</small></span>
+           </button>`;
+         })
+         .join('')}
+     </div>`
+  );
+  document.querySelectorAll('[data-move-nb]').forEach((b) => {
+    b.onclick = () => applyMove(b.dataset.moveNb, false);
+  });
 }
 
 function getUniqueNoteTags() {
@@ -3521,7 +4189,7 @@ function renderNoteBodyPreview(text, itemId, maxLines = 6) {
   const id = safeId(itemId);
   const parsed = parseNoteLines(text).filter((ln) => ln.isCheck || ln.text.trim().length > 0);
   if (!parsed.length) {
-    return '<p class="note-ruled-line is-empty-line">Tap to start writing…</p>';
+    return '<p class="note-ruled-line is-empty-line">Tap to write…</p>';
   }
   const visible = parsed.slice(0, maxLines);
   const remaining = parsed.length - visible.length;
@@ -3539,7 +4207,7 @@ function renderNoteBodyPreview(text, itemId, maxLines = 6) {
   return rows + (remaining > 0 ? `<p class="note-ruled-more num">+ ${remaining} more ${remaining === 1 ? 'line' : 'lines'}</p>` : '');
 }
 
-function renderRuledNoteCard(x, compact = false) {
+function renderRuledNoteCard(x, compact = false, idx = 0) {
   const id = safeId(x.id);
   const tint = parseNoteTint(x.unit);
   const pinned = Boolean(x.checked);
@@ -3552,26 +4220,56 @@ function renderRuledNoteCard(x, compact = false) {
     words ? `${words} ${words === 1 ? 'word' : 'words'}` : '',
     ck.total ? `${ck.done}/${ck.total} checked` : '',
   ].filter(Boolean);
+  const tilt = !compact ? ['tilt-a', 'tilt-b', 'tilt-c'][idx % 3] : '';
 
-  return `<article class="note-sheet ${compact ? 'is-compact' : ''} ${pinned ? 'is-pinned' : ''}" data-note-tint="${esc(tint)}" onclick="openNoteEditor('${id}')">
+  return `<article class="note-sheet is-sticky ${tilt} ${compact ? 'is-compact' : ''} ${pinned ? 'is-pinned' : ''}" data-note-tint="${esc(tint)}" onclick="openNoteEditor('${id}')">
     <div class="note-sheet-head">
       <div class="note-sheet-title-wrap">
-        <h4>${esc(x.name || 'Untitled note')}</h4>
+        <h4>${esc(x.name || 'Sticky note')}</h4>
         ${metaParts.length ? `<div class="note-sheet-meta num">${metaParts.map((m) => `<span>${esc(m)}</span>`).join('<span class="note-meta-sep" aria-hidden="true">·</span>')}</div>` : ''}
       </div>
       <div class="note-sheet-actions">
         <button type="button" class="note-ico-btn ${pinned ? 'is-on' : ''}" onclick="event.stopPropagation();toggleNotePin('${id}')" title="${pinned ? 'Unpin note' : 'Pin note'}" aria-label="${pinned ? 'Unpin note' : 'Pin note'}" aria-pressed="${pinned}">${navIcon('Pin', 14)}</button>
       </div>
     </div>
-    <div class="note-ruled-body">${renderNoteBodyPreview(x.note, id, compact ? 3 : 6)}</div>
+    <div class="note-ruled-body">${renderNoteBodyPreview(x.note, id, compact ? 3 : 4)}</div>
     ${
       compact
         ? ''
         : `<div class="note-sheet-foot">
-            <button type="button" class="note-foot-btn" onclick="event.stopPropagation();copyNoteItem('${id}')">${navIcon('Copy', 13)}<span>Copy</span></button>
-            <button type="button" class="note-foot-btn" onclick="event.stopPropagation();openNoteEditor('${id}')"><span>Open sheet</span></button>
+            <button type="button" class="note-foot-btn" onclick="event.stopPropagation();copyNoteItem('${id}')" aria-label="Copy sticky note">${navIcon('Copy', 13)}<span>Copy</span></button>
+            <button type="button" class="note-foot-btn" onclick="event.stopPropagation();moveStickyToNotebook('${id}')" title="Move to a subject notebook" aria-label="Move to a subject notebook">${navIcon('Notes', 13)}<span>Notebook</span></button>
           </div>`
     }
+  </article>`;
+}
+
+function renderNotebookCoverCard(nb) {
+  const id = safeId(nb.id);
+  const cfg = getNotebookConfig(nb);
+  const cov = getNotebookCover(cfg.cover);
+  const pagesList = getNotebookPages(id);
+  const pageCount = Math.max(1, pagesList.length);
+  const styleLabel = PAPER_STYLES.find((p) => p.key === cfg.style)?.label || 'Ruled';
+  const pinned = Boolean(nb.checked);
+
+  return `<article class="nb-cover-card ${pinned ? 'is-pinned' : ''}" style="--nb-cover:${cov.cover};--nb-spine:${cov.spine};--nb-foil:${cov.foil};--nb-ink:${cov.ink}" onclick="openNotebook('${id}')">
+    <span class="nb-cover-spine" aria-hidden="true"></span>
+    <span class="nb-cover-edges" aria-hidden="true"></span>
+    <div class="nb-cover-top">
+      <span class="nb-cover-subject">${esc(nb.tag || 'General')}</span>
+      <div class="nb-cover-actions">
+        <button type="button" class="nb-cover-ico ${pinned ? 'is-on' : ''}" onclick="event.stopPropagation();toggleNotebookPin('${id}')" title="${pinned ? 'Unpin notebook' : 'Pin notebook'}" aria-label="Pin ${esc(nb.name)}" aria-pressed="${pinned}">${navIcon('Pin', 13)}</button>
+        <button type="button" class="nb-cover-ico" onclick="event.stopPropagation();openCreateNotebookModal('${id}')" title="Notebook settings" aria-label="Edit ${esc(nb.name)}">${navIcon('Notebook', 13)}</button>
+      </div>
+    </div>
+    <div class="nb-cover-plate">
+      <h4>${esc(nb.name || 'Notebook')}</h4>
+    </div>
+    <div class="nb-cover-foot num">
+      <span>${pageCount} ${pageCount === 1 ? 'page' : 'pages'} · ${cfg.lines} lines</span>
+      <span class="nb-cover-style-lbl">${esc(styleLabel)}</span>
+    </div>
   </article>`;
 }
 
@@ -3579,20 +4277,20 @@ function renderNotesShelfHtml() {
   const all = getNoteItems();
   const list = getFilteredNotes();
   if (!all.length) {
-    return `<article class="note-sheet note-empty-card" data-note-tint="ivory">
+    return `<article class="note-sheet is-sticky note-empty-card" data-note-tint="ivory" onclick="openNoteEditor()">
       <div class="note-ruled-body">
-        <p class="note-ruled-line"><strong>Your notebook is ready.</strong></p>
-        <p class="note-ruled-line">Write your thoughts, checklists, or study notes here.</p>
+        <p class="note-ruled-line"><strong>Stick a quick reminder or short note.</strong></p>
+        <p class="note-ruled-line">Use sticky notes for fast thoughts, checklists, or recent tasks.</p>
       </div>
-      <div style="margin-top:12px">${btn('＋ Create first note', 'openNoteEditor()', 'primary')}</div>
+      <div style="margin-top:10px">${btn('＋ New sticky note', 'openNoteEditor()', 'primary')}</div>
     </article>`;
   }
   if (!list.length) {
     return `<article class="note-sheet note-empty-card" data-note-tint="default">
       <div class="note-ruled-body">
-        <p class="note-ruled-line">No notes match your current search or filter.</p>
+        <p class="note-ruled-line">No sticky notes match your search or filter.</p>
       </div>
-      <div style="margin-top:12px">${btn('Show all notes', "setNoteFilter('all');setNoteSearch('',true)")}</div>
+      <div style="margin-top:10px">${btn('Show all sticky notes', "setNoteFilter('all');setNoteSearch('',true)")}</div>
     </article>`;
   }
 
@@ -3603,63 +4301,515 @@ function renderNotesShelfHtml() {
     let out = '';
     if (pinned.length) {
       out += `<div class="notes-group">
-        <div class="notes-group-head"><h3>Pinned</h3><span class="dim num">${pinned.length} ${pinned.length === 1 ? 'note' : 'notes'}</span></div>
-        <div class="notes-grid">${pinned.map((x) => renderRuledNoteCard(x, false)).join('')}</div>
+        <div class="notes-group-head"><h3>Pinned sticky notes</h3><span class="dim num">${pinned.length} ${pinned.length === 1 ? 'note' : 'notes'}</span></div>
+        <div class="notes-grid">${pinned.map((x, i) => renderRuledNoteCard(x, false, i)).join('')}</div>
       </div>`;
     }
     if (others.length) {
       out += `<div class="notes-group">
-        <div class="notes-group-head"><h3>${pinned.length ? 'Notebook pages' : 'All notes'}</h3><span class="dim num">${others.length} ${others.length === 1 ? 'note' : 'notes'}</span></div>
-        <div class="notes-grid">${others.map((x) => renderRuledNoteCard(x, false)).join('')}</div>
+        <div class="notes-group-head"><h3>${pinned.length ? 'Recent sticky notes' : 'All sticky notes'}</h3><span class="dim num">${others.length} ${others.length === 1 ? 'note' : 'notes'}</span></div>
+        <div class="notes-grid">${others.map((x, i) => renderRuledNoteCard(x, false, i)).join('')}</div>
       </div>`;
     }
     return out;
   }
 
   return `<div class="notes-group">
-    <div class="notes-grid">${list.map((x) => renderRuledNoteCard(x, false)).join('')}</div>
+    <div class="notes-grid">${list.map((x, i) => renderRuledNoteCard(x, false, i)).join('')}</div>
   </div>`;
 }
 
+function notebookReaderPage(nb) {
+  const cfg = getNotebookConfig(nb);
+  const cov = getNotebookCover(cfg.cover);
+  const pagesList = getNotebookPages(nb.id);
+  const safeIdx = Math.max(0, Math.min(pagesList.length - 1, activeNotebookPageIndex));
+  activeNotebookPageIndex = safeIdx;
+  const page = pagesList[safeIdx];
+  const metrics = calcSheetLineMetrics(cfg.lines);
+  const styleLabel = PAPER_STYLES.find((p) => p.key === cfg.style)?.label || 'Ruled';
+  const flipDir = notebookFlipDir;
+  const turnSnap = flipDir === 'next' || flipDir === 'prev' ? nbTurningSnapshot : null;
+  const flipCls =
+    flipDir === 'next'
+      ? ' flip-next'
+      : flipDir === 'prev'
+        ? ' flip-prev'
+        : flipDir === 'open'
+          ? ' book-open'
+          : '';
+  notebookFlipDir = '';
+  nbTurningSnapshot = null;
+  const wordCount = noteWordCount(page?.note || '');
+  const hasOverflow = String(page?.note || '').split(/\r?\n/).length > cfg.lines;
+
+  const settingsPanel = notebookSettingsOpen
+    ? `<div class="nb-paper-panel">
+        <div class="nb-paper-grid">
+          <div class="nb-paper-row">
+            <div class="nb-paper-label">
+              <span>Lines on page</span>
+              <strong id="nbLinesValueLbl" class="num">${cfg.lines} lines</strong>
+            </div>
+            <div class="nb-lines-ctrl">
+              <button type="button" class="nb-step-btn" onclick="stepActiveNotebookLines(-1)" aria-label="Fewer lines">−</button>
+              <input id="nbLinesSlider" type="range" min="${NOTEBOOK_MIN_LINES}" max="${NOTEBOOK_MAX_LINES}" value="${cfg.lines}" aria-label="Lines per page" oninput="updateActiveNotebookPaper({lines:value})">
+              <button type="button" class="nb-step-btn" onclick="stepActiveNotebookLines(1)" aria-label="More lines">+</button>
+              <button type="button" class="mini" onclick="randomizeActiveNotebookLines()">Random</button>
+            </div>
+            <div class="nb-preset-row">
+              ${[
+                [12, 'Wide 12'],
+                [18, 'Standard 18'],
+                [24, 'Compact 24'],
+                [30, 'Dense 30'],
+              ]
+                .map(([n, lbl]) => `<button type="button" class="note-tpl-btn nb-preset-chip ${cfg.lines === n ? 'is-on' : ''}" data-lines="${n}" onclick="updateActiveNotebookPaper({lines:${n}})">${lbl}</button>`)
+                .join('')}
+            </div>
+          </div>
+          <div class="nb-paper-row">
+            <span class="nb-paper-label">Paper ruling</span>
+            <div class="nb-style-row">
+              ${PAPER_STYLES.map((p) => `<button type="button" class="note-tpl-btn nb-style-chip ${cfg.style === p.key ? 'is-on' : ''}" data-style="${esc(p.key)}" onclick="updateActiveNotebookPaper({style:'${esc(p.key)}'})">${esc(p.label)}</button>`).join('')}
+            </div>
+            <div class="nb-paper-split" style="margin-top:2px">
+              <div>
+                <span class="nb-paper-label">Paper tint</span>
+                <div class="note-tint-row" style="margin-top:5px">
+                  ${NOTE_TINTS.map((t) => `<button type="button" class="note-tint-dot nb-tint-dot ${cfg.tint === t.key ? 'is-on' : ''}" data-note-tint="${esc(t.key)}" style="--swatch:${t.swatch}" onclick="updateActiveNotebookPaper({tint:'${esc(t.key)}'})" title="${esc(t.label)}" aria-label="${esc(t.label)}" aria-pressed="${cfg.tint === t.key}"></button>`).join('')}
+                </div>
+              </div>
+              <div>
+                <span class="nb-paper-label">Cover color</span>
+                <div class="nb-swatches-row" style="margin-top:5px">
+                  ${NOTEBOOK_COVERS.map((c) => `<button type="button" class="nb-cover-dot ${cfg.cover === c.key ? 'is-on' : ''}" data-cover="${esc(c.key)}" style="--cov:${c.cover}" onclick="updateActiveNotebookPaper({cover:'${esc(c.key)}'})" title="${esc(c.label)}" aria-label="${esc(c.label)}" aria-pressed="${cfg.cover === c.key}"></button>`).join('')}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>`
+    : '';
+
+  return `<div id="nbReaderWrap" class="nb-reader-wrap" style="--nb-cover:${cov.cover};--nb-spine:${cov.spine}">
+    <div class="nb-reader-bar">
+      <div class="nb-reader-left">
+        <button type="button" class="nb-back-btn" onclick="closeNotebook()" aria-label="Back to notebooks shelf">${navIcon('ChevronLeft', 16)}<span>Shelf</span></button>
+        <div class="nb-reader-title-group" onclick="openCreateNotebookModal('${safeId(nb.id)}')" title="Edit notebook details">
+          <h2>${esc(nb.name || 'Notebook')}</h2>
+          <span id="nbReaderSub" class="nb-reader-sub num">${esc([nb.tag || 'General', `${cfg.lines} lines`, styleLabel].join(' · '))}</span>
+        </div>
+      </div>
+      <div class="nb-reader-actions">
+        <button type="button" class="nb-tool-btn ${notebookSettingsOpen ? 'is-on' : ''}" onclick="toggleNotebookSettingsPanel()" aria-expanded="${notebookSettingsOpen}">
+          ${navIcon('ListCheck', 15)}
+          <span id="nbPaperBtnLbl">${cfg.lines} lines</span>
+        </button>
+        <button type="button" class="note-ico-btn ${page?.checked ? 'is-on' : ''}" onclick="toggleNotebookPageBookmark()" title="${page?.checked ? 'Remove bookmark' : 'Bookmark page'}" aria-label="Bookmark page" aria-pressed="${Boolean(page?.checked)}">${navIcon('Pin', 15)}</button>
+        <button type="button" class="primary nb-add-page-btn" onclick="addNotebookPage(true)">${navIcon('Plus', 14)}<span>Page</span></button>
+      </div>
+    </div>
+
+    ${settingsPanel}
+
+    <div id="nbStage" class="nb-stage${flipDir === 'open' ? ' is-opening' : turnSnap ? ` is-turning is-turn-${turnSnap.dir}` : ''}">
+      ${
+        turnSnap && turnSnap.dir === 'prev'
+          ? `<div class="nb-turn-under-sheet nb-sheet" data-note-tint="${esc(turnSnap.tint)}" data-paper-style="${esc(turnSnap.style)}" style="--nb-lines:${turnSnap.lines};--nb-line-h:${turnSnap.lineHeight}px;--nb-font-size:${turnSnap.fontSize}px;--nb-sheet-h:${turnSnap.sheetHeight}px" aria-hidden="true">
+              <span class="nb-sheet-binding"></span>
+              ${turnSnap.bookmarked ? '<span class="nb-sheet-bookmark"></span>' : ''}
+              <div class="nb-sheet-top">
+                <span class="nb-leaf-title">${esc(turnSnap.title || 'Page ' + turnSnap.pageNum)}</span>
+                <span class="nb-sheet-top-meta num">Page ${turnSnap.pageNum} of ${turnSnap.totalPages}</span>
+              </div>
+              <div class="nb-sheet-surface"><pre class="nb-leaf-body">${esc(turnSnap.note || '')}</pre></div>
+              <div class="nb-sheet-foot num"><span>${turnSnap.wordCount} ${turnSnap.wordCount === 1 ? 'word' : 'words'}</span><span>${esc(turnSnap.dateStr)}</span></div>
+              <span class="nb-turn-under-shadow"></span>
+            </div>`
+          : ''
+      }
+      <div id="nbActiveSheet" class="nb-sheet${flipCls}" data-note-tint="${esc(cfg.tint)}" data-paper-style="${esc(cfg.style)}" style="--nb-lines:${metrics.lines};--nb-line-h:${metrics.lineHeight}px;--nb-font-size:${metrics.fontSize}px;--nb-sheet-h:${metrics.sheetHeight}px">
+        <span class="nb-sheet-binding" aria-hidden="true"></span>
+        ${page?.checked ? '<span class="nb-sheet-bookmark" aria-hidden="true"></span>' : ''}
+
+        <div class="nb-sheet-top">
+          <input id="nbPageTitleInput" class="nb-page-title-input" type="text" maxlength="160" placeholder="Page title…" value="${esc(page?.name || '')}" aria-label="Page title" oninput="scheduleActivePageSave()">
+          <div class="nb-sheet-top-meta num">
+            <span>Page ${safeIdx + 1} of ${pagesList.length}</span>
+            <button type="button" class="nb-page-del-btn" onclick="deleteCurrentNotebookPage()" title="${pagesList.length > 1 ? 'Delete this page' : 'Clear page'}" aria-label="${pagesList.length > 1 ? 'Delete this page' : 'Clear page'}">✕</button>
+          </div>
+        </div>
+
+        <div class="nb-sheet-surface">
+          <textarea id="nbPageTextarea" class="nb-page-textarea" maxlength="10000" placeholder="Write on this page…" aria-label="Notebook page ${safeIdx + 1} writing area" oninput="scheduleActivePageSave()">${esc(page?.note || '')}</textarea>
+        </div>
+
+        <div id="nbOverflowPrompt" class="nb-overflow-bar" ${hasOverflow ? '' : 'hidden'}>
+          <span>Reached the end of this page</span>
+          <button type="button" class="mini" onclick="flipNotebookPage(1)">Continue on next page →</button>
+        </div>
+
+        <div class="nb-sheet-foot num">
+          <span id="nbPageWords">${wordCount} ${wordCount === 1 ? 'word' : 'words'}</span>
+          <span>${safeDate(page?.date) ? esc(fmt(page.date, { month: 'short', day: 'numeric' })) : ''}</span>
+        </div>
+        ${flipDir === 'open' ? '<span class="nb-open-shadow" aria-hidden="true"></span>' : ''}
+        ${turnSnap && turnSnap.dir === 'next' ? '<span class="nb-turn-under-shadow is-reveal" aria-hidden="true"></span>' : ''}
+        <span class="nb-drag-edge-shade" aria-hidden="true"></span>
+      </div>
+      ${
+        flipDir === 'open'
+          ? `<div class="nb-opening-cover" style="--nb-cover:${cov.cover};--nb-spine:${cov.spine};--nb-foil:${cov.foil};--nb-ink:${cov.ink}" aria-hidden="true">
+              <div class="nb-open-face nb-open-face-front">
+                <span class="nb-open-spine"></span>
+                <span class="nb-open-sheen"></span>
+                <span class="nb-open-subject">${esc(nb.tag || 'General')}</span>
+                <div class="nb-open-plate">
+                  <strong>${esc(nb.name || 'Notebook')}</strong>
+                  <span class="num">${pagesList.length} ${pagesList.length === 1 ? 'page' : 'pages'} · ${cfg.lines} lines · ${esc(styleLabel)}</span>
+                </div>
+                <span class="nb-open-ribbon"></span>
+              </div>
+              <div class="nb-open-face nb-open-face-back">
+                <span class="nb-open-endpaper-line"></span>
+                <span class="nb-open-exlibris">${esc(nb.name || 'Notebook')}</span>
+              </div>
+            </div>`
+          : ''
+      }
+      ${
+        turnSnap
+          ? (() => {
+              const leafData =
+                turnSnap.dir === 'next'
+                  ? turnSnap
+                  : {
+                      title: String(page?.name || ''),
+                      note: String(page?.note || ''),
+                      pageNum: safeIdx + 1,
+                      totalPages: pagesList.length,
+                      dateStr: safeDate(page?.date) ? fmt(page.date, { month: 'short', day: 'numeric' }) : '',
+                      bookmarked: Boolean(page?.checked),
+                      style: cfg.style,
+                      tint: cfg.tint,
+                      lines: metrics.lines,
+                      lineHeight: metrics.lineHeight,
+                      fontSize: metrics.fontSize,
+                      sheetHeight: metrics.sheetHeight,
+                      wordCount,
+                    };
+              return `<div class="nb-turn-leaf is-${turnSnap.dir}" aria-hidden="true">
+                <div class="nb-leaf-face nb-leaf-front nb-sheet" data-note-tint="${esc(leafData.tint)}" data-paper-style="${esc(leafData.style)}" style="--nb-lines:${leafData.lines};--nb-line-h:${leafData.lineHeight}px;--nb-font-size:${leafData.fontSize}px;--nb-sheet-h:${leafData.sheetHeight}px">
+                  <span class="nb-sheet-binding"></span>
+                  ${leafData.bookmarked ? '<span class="nb-sheet-bookmark"></span>' : ''}
+                  <div class="nb-sheet-top">
+                    <span class="nb-leaf-title">${esc(leafData.title || '')}</span>
+                    <span class="nb-sheet-top-meta num">Page ${leafData.pageNum} of ${leafData.totalPages}</span>
+                  </div>
+                  <div class="nb-sheet-surface"><pre class="nb-leaf-body">${esc(leafData.note || '')}</pre></div>
+                  <div class="nb-sheet-foot num"><span>${leafData.wordCount} ${leafData.wordCount === 1 ? 'word' : 'words'}</span><span>${esc(leafData.dateStr)}</span></div>
+                  <span class="nb-leaf-shade"></span>
+                </div>
+                <div class="nb-leaf-face nb-leaf-back nb-sheet" data-note-tint="${esc(leafData.tint)}">
+                  <span class="nb-leaf-back-grain"></span>
+                  <span class="nb-leaf-shade is-back"></span>
+                </div>
+              </div>`;
+            })()
+          : ''
+      }
+    </div>
+
+    <div id="nbPagerBar" class="nb-pager">
+      <button type="button" class="nb-flip-btn" onclick="flipNotebookPage(-1)" ${safeIdx <= 0 ? 'disabled' : ''} aria-label="Previous page">${navIcon('ChevronLeft', 16)}<span>Prev</span></button>
+      <div class="nb-page-dots" role="navigation" aria-label="Notebook pages">
+        ${pagesList
+          .map((p, idx) => `<button type="button" class="nb-page-dot ${idx === safeIdx ? 'is-active' : ''} ${p.checked ? 'is-bookmarked' : ''}" onclick="goNotebookPage(${idx})" aria-label="Page ${idx + 1}" aria-current="${idx === safeIdx ? 'page' : 'false'}">${idx + 1}</button>`)
+          .join('')}
+      </div>
+      <button type="button" class="nb-flip-btn" onclick="flipNotebookPage(1)" aria-label="${safeIdx >= pagesList.length - 1 ? 'Add next page' : 'Next page'}"><span>${safeIdx >= pagesList.length - 1 ? 'New page' : 'Next'}</span>${navIcon(safeIdx >= pagesList.length - 1 ? 'Plus' : 'ChevronRight', 16)}</button>
+    </div>
+  </div>`;
+}
+
+function bindNotebookReaderInteractions() {
+  updateNbOverflowUi();
+  const stage = $('nbStage');
+  const pager = $('nbPagerBar');
+  const sheet = $('nbActiveSheet');
+  if (!stage || !sheet) return;
+
+  if (nbLeafCleanupTimer) {
+    clearTimeout(nbLeafCleanupTimer);
+    nbLeafCleanupTimer = null;
+  }
+
+  const cleanupOverlays = () => {
+    if (nbLeafCleanupTimer) {
+      clearTimeout(nbLeafCleanupTimer);
+      nbLeafCleanupTimer = null;
+    }
+    stage.classList.remove('is-opening', 'is-turning', 'is-turn-next', 'is-turn-prev');
+    stage.querySelectorAll('.nb-opening-cover, .nb-turn-leaf, .nb-turn-under-sheet, .nb-open-shadow, .nb-turn-under-shadow').forEach((el) => el.remove());
+    sheet.classList.remove('book-open', 'flip-next', 'flip-prev');
+  };
+
+  const openCover = stage.querySelector('.nb-opening-cover');
+  const turnLeaf = stage.querySelector('.nb-turn-leaf');
+  if (openCover) {
+    openCover.addEventListener('animationend', cleanupOverlays, { once: true });
+    nbLeafCleanupTimer = setTimeout(cleanupOverlays, 1300);
+  } else if (turnLeaf) {
+    turnLeaf.addEventListener('animationend', cleanupOverlays, { once: true });
+    nbLeafCleanupTimer = setTimeout(cleanupOverlays, 980);
+  }
+
+  const wireSwipe = (targetEl, allowOverTextarea = false) => {
+    if (!targetEl) return;
+    let tracking = false;
+    let locked = false;
+    let startX = 0;
+    let startY = 0;
+    let lastDx = 0;
+
+    const reset = () => {
+      sheet.style.transition = '';
+      sheet.style.transform = '';
+      sheet.style.setProperty('--nb-drag-shade', '0');
+    };
+
+    targetEl.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length !== 1) return;
+        const onTextarea = e.target?.tagName === 'TEXTAREA' || e.target?.tagName === 'INPUT';
+        if (!allowOverTextarea && onTextarea && document.activeElement === e.target) return;
+        if (e.target?.closest?.('button, input[type="range"]')) return;
+        tracking = true;
+        locked = false;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        lastDx = 0;
+        sheet.style.transition = 'none';
+      },
+      { passive: true }
+    );
+
+    targetEl.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!tracking || e.touches.length !== 1) return;
+        const dx = e.touches[0].clientX - startX;
+        const dy = e.touches[0].clientY - startY;
+        lastDx = dx;
+        if (!locked) {
+          if (Math.abs(dy) > 14 && Math.abs(dy) >= Math.abs(dx)) {
+            tracking = false;
+            reset();
+            return;
+          }
+          if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+            locked = true;
+          }
+        }
+        if (locked) {
+          const w = Math.max(220, stage.getBoundingClientRect().width || 320);
+          const ratio = Math.max(-1, Math.min(1, dx / (w * 0.6)));
+          const angle = ratio * 24;
+          const shift = ratio * 22;
+          const shade = Math.min(0.42, Math.abs(ratio) * 0.42);
+          sheet.style.transform = `perspective(1800px) translate3d(${shift}px,0,0) rotateY(${angle}deg)`;
+          sheet.style.setProperty('--nb-drag-shade', shade.toFixed(3));
+        }
+      },
+      { passive: true }
+    );
+
+    const finish = (e) => {
+      if (!tracking) return;
+      tracking = false;
+      const touch = e.changedTouches?.[0];
+      const dx = touch ? touch.clientX - startX : lastDx;
+      const dy = touch ? touch.clientY - startY : 0;
+      if (Math.abs(dx) >= 50 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+        reset();
+        suppressNbSwipeClickUntil = Date.now() + 340;
+        flipNotebookPage(dx < 0 ? 1 : -1);
+      } else {
+        sheet.style.transition = 'transform .32s cubic-bezier(.22,.68,.24,1)';
+        sheet.style.transform = 'perspective(1800px) translate3d(0,0,0) rotateY(0deg)';
+        sheet.style.setProperty('--nb-drag-shade', '0');
+        setTimeout(() => {
+          if (!tracking) reset();
+        }, 330);
+      }
+      locked = false;
+    };
+
+    targetEl.addEventListener('touchend', finish, { passive: true });
+    targetEl.addEventListener(
+      'touchcancel',
+      () => {
+        tracking = false;
+        locked = false;
+        reset();
+      },
+      { passive: true }
+    );
+  };
+
+  wireSwipe(stage, false);
+  wireSwipe(pager, true);
+}
+
+let nbShelfScrollRaf = 0;
+
+function scrollTodayNotebookShelf(dir) {
+  const track = document.querySelector('.nb-today-shelf');
+  if (!track) return;
+  const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
+  if (maxScroll <= 0) return;
+  const firstBook = track.querySelector('.nb-today-book');
+  const gap = parseFloat(getComputedStyle(track).columnGap || getComputedStyle(track).gap || '10') || 10;
+  const stride = firstBook ? Math.round(firstBook.getBoundingClientRect().width + gap) : 122;
+  const visibleSteps = Math.max(1, Math.floor((track.clientWidth + gap) / stride));
+  const step = Math.max(stride, visibleSteps * stride);
+  const start = track.scrollLeft;
+  const target = Math.max(0, Math.min(maxScroll, Math.round(start + Number(dir || 1) * step)));
+  if (Math.abs(target - start) < 1) return;
+
+  if (nbShelfScrollRaf) {
+    cancelAnimationFrame(nbShelfScrollRaf);
+    nbShelfScrollRaf = 0;
+  }
+
+  const reduced =
+    document.body.classList.contains('still') ||
+    (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  if (reduced) {
+    track.scrollLeft = target;
+    return;
+  }
+
+  const prevSnap = track.style.scrollSnapType;
+  track.style.scrollSnapType = 'none';
+  const duration = 320;
+  const t0 = performance.now();
+
+  const tick = (now) => {
+    const p = Math.min(1, (now - t0) / duration);
+    const eased = 1 - Math.pow(1 - p, 3);
+    track.scrollLeft = start + (target - start) * eased;
+    if (p < 1 && track.isConnected) {
+      nbShelfScrollRaf = requestAnimationFrame(tick);
+    } else {
+      track.scrollLeft = target;
+      track.style.scrollSnapType = prevSnap;
+      nbShelfScrollRaf = 0;
+    }
+  };
+  nbShelfScrollRaf = requestAnimationFrame(tick);
+}
+
 function notesCard() {
-  const all = getNoteItems();
-  const pinnedFirst = sortNotesList(all, 'newest').sort((a, b) => Number(Boolean(b.checked)) - Number(Boolean(a.checked)));
-  const preview = pinnedFirst.slice(0, 3);
-  const pinCount = all.filter((x) => x.checked).length;
-  const subText = all.length ? `${all.length} ${all.length === 1 ? 'note' : 'notes'}${pinCount ? ` · ${pinCount} pinned` : ''}` : 'Ruled notebook pages';
+  const covers = getNotebookCovers();
+  const stickyAll = getNoteItems();
+  const pinnedStickyFirst = sortNotesList(stickyAll, 'newest').sort((a, b) => Number(Boolean(b.checked)) - Number(Boolean(a.checked)));
+  const previewSticky = pinnedStickyFirst.slice(0, 2);
+  const subText = covers.length
+    ? `${covers.length} ${covers.length === 1 ? 'subject notebook' : 'subject notebooks'}${stickyAll.length ? ` · ${stickyAll.length} sticky` : ''}`
+    : stickyAll.length
+      ? `${stickyAll.length} sticky ${stickyAll.length === 1 ? 'note' : 'notes'} · No notebooks yet`
+      : 'Subject notebooks & sticky pad';
 
   return `<article class="notes-today-card">
     <div class="notes-today-head">
       <div>
-        <h3>Notes</h3>
+        <h3>Notebooks Shelf</h3>
         <span class="notes-today-sub num">${esc(subText)}</span>
       </div>
       <div class="med-card-actions">
-        ${btn('＋', 'openNoteEditor()', 'mini', 'Add note')}
-        ${btn('↗', "go('Notes')", 'mini', 'Open Notes')}
+        ${
+          covers.length > 3
+            ? `<button type="button" class="mini nb-shelf-arrow" onclick="scrollTodayNotebookShelf(-1)" title="Scroll notebooks left" aria-label="Scroll notebooks left">${navIcon('ChevronLeft', 14)}</button>
+               <button type="button" class="mini nb-shelf-arrow" onclick="scrollTodayNotebookShelf(1)" title="Scroll notebooks right" aria-label="Scroll notebooks right">${navIcon('ChevronRight', 14)}</button>`
+            : ''
+        }
+        ${btn('＋', 'openCreateNotebookModal()', 'mini', 'New subject notebook')}
+        ${btn('↗', "activeNotebookId='';go('Notes')", 'mini', 'Open Shelf & Notes')}
       </div>
     </div>
     ${
-      preview.length
-        ? `<div class="notes-today-list">${preview.map((x) => renderRuledNoteCard(x, true)).join('')}</div>`
-        : `<div class="note-sheet is-compact note-empty-card" data-note-tint="ivory" onclick="openNoteEditor()">
-            <div class="note-ruled-body">
-              <p class="note-ruled-line">Write down ideas, checklists, or quick reminders.</p>
+      covers.length
+        ? `<div class="nb-today-shelf-wrap${covers.length > 3 ? ' is-scrollable' : ''}">
+            <div class="nb-today-shelf" role="region" aria-label="Subject notebooks shelf">
+              ${covers
+                .map((nb) => {
+                  const cfg = getNotebookConfig(nb);
+                  const cov = getNotebookCover(cfg.cover);
+                  const count = Math.max(1, getNotebookPages(nb.id).length);
+                  const styleShort = (PAPER_STYLES.find((p) => p.key === cfg.style)?.label || 'Ruled').split(' ')[0];
+                  return `<button type="button" class="nb-today-book ${nb.checked ? 'is-pinned' : ''}" style="--nb-cover:${cov.cover};--nb-spine:${cov.spine};--nb-foil:${cov.foil};--nb-ink:${cov.ink}" onclick="openNotebookFromToday('${safeId(nb.id)}')" title="${esc(nb.name || 'Notebook')}">
+                    <span class="nb-today-book-spine" aria-hidden="true"></span>
+                    <span class="nb-today-book-edges" aria-hidden="true"></span>
+                    <span class="nb-today-book-subj">${esc(nb.tag || 'General')}</span>
+                    <strong class="nb-today-book-title">${esc(nb.name || 'Notebook')}</strong>
+                    <span class="nb-today-book-meta num">${count}p · ${cfg.lines}L · ${esc(styleShort)}</span>
+                  </button>`;
+                })
+                .join('')}
+            </div>
+            <div class="nb-today-shelf-ledge" aria-hidden="true"></div>
+          </div>`
+        : `<div class="nb-today-empty-shelf">
+            <div class="nb-today-empty-copy">
+              <strong>Start a subject notebook</strong>
+              <span>Set custom lines per page and swipe through real pages.</span>
+            </div>
+            <div class="nb-today-empty-btns">
+              ${btn('Start "Everyday"', 'startEverydayNotebook()', 'primary')}
+              ${btn('Custom', 'openCreateNotebookModal()', 'mini')}
             </div>
           </div>`
     }
+    ${
+      previewSticky.length
+        ? `<div class="nb-today-sticky-strip">
+            <span class="nb-today-sticky-lbl">Sticky</span>
+            <div class="nb-today-sticky-slips">
+              ${previewSticky
+                .map((x) => {
+                  const tint = parseNoteTint(x.unit);
+                  return `<button type="button" class="nb-today-sticky-slip" data-note-tint="${esc(tint)}" onclick="openNoteEditor('${safeId(x.id)}')" title="${esc(x.name || 'Sticky note')}">
+                    <span class="nb-today-slip-title">${esc(x.name || 'Sticky note')}</span>
+                  </button>`;
+                })
+                .join('')}
+            </div>
+          </div>`
+        : ''
+    }
     <div class="notes-today-foot">
-      ${btn('＋ Quick note', 'openNoteEditor()', 'mini')}
-      ${link('Open Notes', 'Notes')}
+      ${btn('＋ Sticky note', 'openNoteEditor()', 'mini')}
+      ${link('Open Shelf', 'Notes')}
     </div>
   </article>`;
 }
 
 function notesPage() {
-  const all = getNoteItems();
+  if (activeNotebookId) {
+    const activeNb = byId(activeNotebookId);
+    if (activeNb && isNotebookCoverItem(activeNb)) {
+      return notebookReaderPage(activeNb);
+    }
+    activeNotebookId = '';
+  }
+
+  const covers = getNotebookCovers();
+  const allSticky = getNoteItems();
   const tags = getUniqueNoteTags();
-  const pinCount = all.filter((x) => x.checked).length;
-  const totalWords = all.reduce((sum, x) => sum + noteWordCount(x.note), 0);
 
   if (noteFilter.startsWith('tag:') && !tags.some((t) => t.toLowerCase() === noteFilter.slice(4).toLowerCase())) {
     noteFilter = 'all';
@@ -3668,47 +4818,92 @@ function notesPage() {
   return `<div class="notes-page">
     <div class="notes-page-head">
       <div>
-        <h2>Notes</h2>
-        <p class="notes-page-sub num">${all.length} ${all.length === 1 ? 'page' : 'pages'} · ${pinCount} pinned · ${totalWords} words</p>
+        <h2>Notes & Notebooks</h2>
+        <p class="notes-page-sub num">${covers.length} ${covers.length === 1 ? 'notebook' : 'notebooks'} · ${allSticky.length} sticky ${allSticky.length === 1 ? 'note' : 'notes'}</p>
       </div>
-      ${btn('＋ New note', 'openNoteEditor()', 'primary')}
+      <div class="notes-head-actions">
+        ${btn('＋ Sticky note', 'openNoteEditor()', 'mini')}
+        ${btn('＋ New notebook', 'openCreateNotebookModal()', 'primary')}
+      </div>
     </div>
 
-    <form class="notes-capture-bar" onsubmit="event.preventDefault();quickSaveNote(this)">
-      <div class="notes-capture-fields">
-        <input name="name" type="text" maxlength="160" placeholder="Write a quick note…" aria-label="Quick note title" required>
-        <input name="tag" type="text" maxlength="48" list="noteTagList" placeholder="Tag (optional)" aria-label="Note tag">
+    <div class="nb-shelf-section">
+      <div class="notes-group-head">
+        <h3>Subject notebooks</h3>
+        <span class="dim num">${covers.length} ${covers.length === 1 ? 'book' : 'books'}</span>
       </div>
-      <button type="submit" class="primary">Save note</button>
-      <datalist id="noteTagList">${tags.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
-    </form>
-
-    <div class="notes-toolbar">
-      <div class="notes-search-wrap">
-        <span class="notes-search-ico" aria-hidden="true">${navIcon('Search', 15)}</span>
-        <input id="noteSearchInput" type="search" value="${esc(noteSearch)}" placeholder="Search notes or tags…" aria-label="Search notes" oninput="setNoteSearch(value)">
-      </div>
-      <div class="notes-filter-tabs" role="tablist" aria-label="Filter notes">
-        <button type="button" class="med-filter-btn ${noteFilter === 'all' ? 'is-on' : ''}" onclick="setNoteFilter('all')" aria-selected="${noteFilter === 'all'}">All</button>
-        <button type="button" class="med-filter-btn ${noteFilter === 'pinned' ? 'is-on' : ''}" onclick="setNoteFilter('pinned')" aria-selected="${noteFilter === 'pinned'}">Pinned</button>
-        ${tags
-          .slice(0, 6)
-          .map((t) => {
-            const key = `tag:${t}`;
-            const on = noteFilter.toLowerCase() === key.toLowerCase();
-            return `<button type="button" class="med-filter-btn ${on ? 'is-on' : ''}" onclick="setNoteFilter('${esc(key)}')" aria-selected="${on}">${esc(t)}</button>`;
-          })
-          .join('')}
-      </div>
-      <select class="notes-sort-select" aria-label="Sort notes" onchange="setNoteSort(value)">
-        <option value="newest" ${noteSort === 'newest' ? 'selected' : ''}>Newest first</option>
-        <option value="oldest" ${noteSort === 'oldest' ? 'selected' : ''}>Oldest first</option>
-        <option value="alpha" ${noteSort === 'alpha' ? 'selected' : ''}>Title A–Z</option>
-      </select>
+      ${
+        covers.length
+          ? `<div class="nb-shelf-grid">${covers.map(renderNotebookCoverCard).join('')}</div>`
+          : `<div class="nb-shelf-empty">
+              <div>
+                <strong>Open a real multi-page notebook</strong>
+                <p class="dim">Create a notebook for any subject, choose how many lines fit on a page, and swipe through pages.</p>
+              </div>
+              <div class="row">
+                ${btn('Start "Everyday" notebook', 'startEverydayNotebook()', 'primary')}
+                ${btn('Custom subject', 'openCreateNotebookModal()')}
+              </div>
+            </div>`
+      }
     </div>
 
-    <div id="notesShelfRegion">${renderNotesShelfHtml()}</div>
+    <div class="sticky-desk-section">
+      <div class="notes-group-head">
+        <h3>Sticky & short notes</h3>
+        <span class="dim num">${allSticky.length} ${allSticky.length === 1 ? 'note' : 'notes'}</span>
+      </div>
+
+      <form class="notes-capture-bar" onsubmit="event.preventDefault();quickSaveNote(this)">
+        <div class="notes-capture-fields">
+          <input name="name" type="text" maxlength="160" placeholder="Stick a quick reminder or work note…" aria-label="Quick sticky note" required>
+          <input name="tag" type="text" maxlength="48" list="noteTagList" placeholder="Tag (optional)" aria-label="Note tag">
+        </div>
+        <div class="sticky-quick-tints" role="group" aria-label="Sticky note color">
+          ${NOTE_TINTS.map((t) => {
+            const swatch = t.key === 'default' ? '#fef1aa' : t.key === 'ivory' ? '#ffe5b8' : t.key === 'sage' ? '#d4efca' : t.key === 'rose' ? '#ffd3e0' : '#dfd8ff';
+            const lbl = t.key === 'default' ? 'Classic Yellow' : t.label;
+            return `<button type="button" class="note-tint-dot sm ${stickyQuickTint === t.key ? 'is-on' : ''}" data-note-tint="${esc(t.key)}" style="--swatch:${swatch}" onclick="setStickyQuickTint('${esc(t.key)}')" title="${esc(lbl)}" aria-label="${esc(lbl)} sticky note"></button>`;
+          }).join('')}
+        </div>
+        <button type="submit" class="primary">Stick note</button>
+        <datalist id="noteTagList">${tags.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
+      </form>
+
+      <div class="notes-toolbar">
+        <div class="notes-search-wrap">
+          <span class="notes-search-ico" aria-hidden="true">${navIcon('Search', 15)}</span>
+          <input id="noteSearchInput" type="search" value="${esc(noteSearch)}" placeholder="Search sticky notes or tags…" aria-label="Search sticky notes" oninput="setNoteSearch(value)">
+        </div>
+        <div class="notes-filter-tabs" role="tablist" aria-label="Filter sticky notes">
+          <button type="button" class="med-filter-btn ${noteFilter === 'all' ? 'is-on' : ''}" onclick="setNoteFilter('all')" aria-selected="${noteFilter === 'all'}">All</button>
+          <button type="button" class="med-filter-btn ${noteFilter === 'pinned' ? 'is-on' : ''}" onclick="setNoteFilter('pinned')" aria-selected="${noteFilter === 'pinned'}">Pinned</button>
+          ${tags
+            .slice(0, 6)
+            .map((t) => {
+              const key = `tag:${t}`;
+              const on = noteFilter.toLowerCase() === key.toLowerCase();
+              return `<button type="button" class="med-filter-btn ${on ? 'is-on' : ''}" onclick="setNoteFilter('${esc(key)}')" aria-selected="${on}">${esc(t)}</button>`;
+            })
+            .join('')}
+        </div>
+        <select class="notes-sort-select" aria-label="Sort sticky notes" onchange="setNoteSort(value)">
+          <option value="newest" ${noteSort === 'newest' ? 'selected' : ''}>Newest first</option>
+          <option value="oldest" ${noteSort === 'oldest' ? 'selected' : ''}>Oldest first</option>
+          <option value="alpha" ${noteSort === 'alpha' ? 'selected' : ''}>Title A–Z</option>
+        </select>
+      </div>
+
+      <div id="notesShelfRegion">${renderNotesShelfHtml()}</div>
+    </div>
   </div>`;
+}
+
+function setStickyQuickTint(tintKey) {
+  stickyQuickTint = NOTE_TINTS.some((t) => t.key === tintKey) ? tintKey : 'ivory';
+  document.querySelectorAll('.sticky-quick-tints .note-tint-dot').forEach((b) => {
+    b.classList.toggle('is-on', b.dataset.noteTint === stickyQuickTint);
+  });
 }
 
 function quickSaveNote(formEl) {
@@ -3725,12 +4920,12 @@ function quickSaveNote(formEl) {
     checked: false,
     note: '',
     tag: tagText,
-    unit: '',
+    unit: encodeNoteTint(stickyQuickTint),
     target: 100,
     value: 0,
     rate: 20,
   });
-  toast('Saved to Notes');
+  toast('Sticky note saved');
   commit();
 }
 
@@ -5198,13 +6393,29 @@ function searchAll(q = '') {
   });
   $('results').innerHTML =
     a
-      .map((x) =>
-        isMedicineItem(x)
-          ? `<p>${btn(esc(x.name), `openMedicineEdit('${safeId(x.id)}')`)} <small>Medicine · ${esc(getMedCategory(medCategoryKey(x)).shortLabel)}</small></p>`
-          : x.kind === 'Notebook'
-            ? `<p>${btn(esc(x.name), `openNoteEditor('${safeId(x.id)}')`)} <small>${esc([ 'Notes', x.tag, x.date ].filter(Boolean).join(' · '))}</small></p>`
-            : `<p>${btn(esc(x.name), `edit('${sanitizeItemKind(x.kind)}','${safeId(x.id)}')`)} <small>${esc(x.kind)} · ${esc(x.date)}</small></p>`
-      )
+      .map((x) => {
+        if (isMedicineItem(x)) {
+          return `<p>${btn(esc(x.name), `openMedicineEdit('${safeId(x.id)}')`)} <small>Medicine · ${esc(getMedCategory(medCategoryKey(x)).shortLabel)}</small></p>`;
+        }
+        if (isNotebookCoverItem(x)) {
+          const count = Math.max(1, getNotebookPages(x.id).length);
+          return `<p>${btn(esc(x.name || 'Notebook'), `openNotebookFromToday('${safeId(x.id)}')`)} <small>${esc(['Notebook', x.tag || 'General', `${count} ${count === 1 ? 'page' : 'pages'}`].filter(Boolean).join(' · '))}</small></p>`;
+        }
+        if (isNotebookPageItem(x)) {
+          const parentId = parseNotebookPageUnit(x.unit);
+          const parentNb = parentId ? byId(parentId) : null;
+          const pageNum = Math.max(1, Math.round(Number(x.value) || 1));
+          const title = x.name || (parentNb ? `${parentNb.name} · Page ${pageNum}` : `Page ${pageNum}`);
+          if (parentNb && isNotebookCoverItem(parentNb)) {
+            return `<p>${btn(esc(title), `openNotebook('${safeId(parentNb.id)}', ${pageNum - 1})`)} <small>${esc([parentNb.name, `Page ${pageNum}`, x.date].filter(Boolean).join(' · '))}</small></p>`;
+          }
+          return `<p>${btn(esc(title), `openNoteEditor('${safeId(x.id)}')`)} <small>${esc(['Page', x.date].filter(Boolean).join(' · '))}</small></p>`;
+        }
+        if (x.kind === 'Notebook') {
+          return `<p>${btn(esc(x.name || 'Sticky note'), `openNoteEditor('${safeId(x.id)}')`)} <small>${esc(['Sticky note', x.tag, x.date].filter(Boolean).join(' · '))}</small></p>`;
+        }
+        return `<p>${btn(esc(x.name), `edit('${sanitizeItemKind(x.kind)}','${safeId(x.id)}')`)} <small>${esc(x.kind)} · ${esc(x.date)}</small></p>`;
+      })
       .join('') +
       j.map((k) => `<p>${btn(`Journal · ${esc(k)}`, `go('Journal','${k}')`)}</p>`).join('') || '<p>No entries found</p>';
 }
@@ -5815,6 +7026,7 @@ Object.assign(window, {
   searchAll,
   findAll,
   quickSaveNote,
+  setStickyQuickTint,
   setNoteFilter,
   setNoteSearch,
   setNoteSort,
@@ -5829,6 +7041,24 @@ Object.assign(window, {
   updateNoteWordCount,
   copyNoteText,
   printNoteSheet,
+  startEverydayNotebook,
+  openNotebook,
+  openNotebookFromToday,
+  scrollTodayNotebookShelf,
+  closeNotebook,
+  flipNotebookPage,
+  goNotebookPage,
+  addNotebookPage,
+  deleteCurrentNotebookPage,
+  toggleNotebookPageBookmark,
+  toggleNotebookPin,
+  toggleNotebookSettingsPanel,
+  updateActiveNotebookPaper,
+  stepActiveNotebookLines,
+  randomizeActiveNotebookLines,
+  openCreateNotebookModal,
+  moveStickyToNotebook,
+  scheduleActivePageSave,
   closePop,
   enterGuestMode,
   doLogout,
@@ -5886,6 +7116,7 @@ window.addEventListener('popstate', (e) => {
     const target = e.state?.daynouraView;
     if (target && !PUBLIC_VIEWS.has(target) && isProtectedAccessAllowed()) {
       view = target;
+      activeNotebookId = target === 'Notes' && safeId(e.state?.notebookId) ? safeId(e.state.notebookId) : '';
       if (safeDate(e.state?.date)) date = e.state.date;
       render();
       return;

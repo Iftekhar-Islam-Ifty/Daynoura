@@ -2,7 +2,7 @@
 // Caches ONLY static same-origin shell assets and public Google Fonts.
 // NEVER caches Supabase auth tokens, API calls, passwords, or private user data.
 
-const CACHE_NAME = 'daynoura-shell-v6';
+const CACHE_NAME = 'daynoura-shell-v7';
 const FONT_CACHE = 'daynoura-fonts-v1';
 
 const PRECACHE_URLS = [

@@ -735,5 +735,95 @@ export function noteWordCount(text = '') {
   return cleaned.split(/\s+/).length;
 }
 
+// ============================================================================
+// Subject Notebooks & Real Fixed-Line Pages (Pure Helpers)
+// ============================================================================
+export const NOTEBOOK_MIN_LINES = 6;
+export const NOTEBOOK_MAX_LINES = 36;
+export const NOTEBOOK_DEFAULT_LINES = 18;
+
+export const NOTEBOOK_COVERS = [
+  { key: 'cocoa', label: 'Warm Cocoa', cover: '#7d533d', spine: '#5b3928', foil: '#f6e4cd', ink: '#fffaf3' },
+  { key: 'sage', label: 'Sage Cloth', cover: '#567860', spine: '#3d5845', foil: '#e7f2e8', ink: '#f8fcf8' },
+  { key: 'ocean', label: 'Deep Slate', cover: '#3b5c78', spine: '#284158', foil: '#e1eef8', ink: '#f6fbff' },
+  { key: 'rose', label: 'Terracotta Rose', cover: '#9c5660', spine: '#733b44', foil: '#f9e3e7', ink: '#fff8f9' },
+  { key: 'plum', label: 'Dusk Plum', cover: '#6a567a', spine: '#4a3b57', foil: '#efe6f7', ink: '#fbf8ff' },
+  { key: 'ochre', label: 'Honey Linen', cover: '#a67b42', spine: '#7c592c', foil: '#fbf0da', ink: '#fffcf4' },
+];
+
+export const PAPER_STYLES = [
+  { key: 'margin', label: 'Ruled + Margin' },
+  { key: 'ruled', label: 'Wide Ruled' },
+  { key: 'dots', label: 'Dot Grid' },
+  { key: 'grid', label: 'Square Grid' },
+  { key: 'blank', label: 'Blank Paper' },
+];
+
+const NB_COVER_KEYS = new Set(NOTEBOOK_COVERS.map((c) => c.key));
+const PAPER_STYLE_KEYS = new Set(PAPER_STYLES.map((p) => p.key));
+
+export function clampNotebookLines(n) {
+  const num = Math.round(Number(n));
+  if (!Number.isFinite(num) || num <= 0) return NOTEBOOK_DEFAULT_LINES;
+  return Math.max(NOTEBOOK_MIN_LINES, Math.min(NOTEBOOK_MAX_LINES, num));
+}
+
+export function getNotebookCover(key = 'cocoa') {
+  return NOTEBOOK_COVERS.find((c) => c.key === key) || NOTEBOOK_COVERS[0];
+}
+
+export function encodeNotebookUnit({ cover = 'cocoa', style = 'margin', lines = NOTEBOOK_DEFAULT_LINES, tint = 'default' } = {}) {
+  const cov = NB_COVER_KEYS.has(cover) ? cover : 'cocoa';
+  const sty = PAPER_STYLE_KEYS.has(style) ? style : 'margin';
+  const ln = clampNotebookLines(lines);
+  const t = NOTE_TINT_KEYS.has(tint) ? tint : 'default';
+  return t === 'default' ? `nb:${cov}:${sty}:${ln}` : `nb:${cov}:${sty}:${ln}:${t}`;
+}
+
+export function parseNotebookUnit(unit = '') {
+  const s = String(unit || '').trim();
+  if (!s.startsWith('nb:')) return null;
+  const parts = s.split(':');
+  const cover = NB_COVER_KEYS.has(parts[1]) ? parts[1] : 'cocoa';
+  const style = PAPER_STYLE_KEYS.has(parts[2]) ? parts[2] : 'margin';
+  const lines = clampNotebookLines(parts[3]);
+  const tint = NOTE_TINT_KEYS.has(parts[4]) ? parts[4] : 'default';
+  return { cover, style, lines, tint };
+}
+
+export function encodeNotebookPageUnit(notebookId) {
+  const clean = String(notebookId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36);
+  return clean ? `pg:${clean}` : '';
+}
+
+export function parseNotebookPageUnit(unit = '') {
+  const s = String(unit || '').trim();
+  if (!s.startsWith('pg:')) return '';
+  const id = s.slice(3).replace(/[^a-zA-Z0-9_-]/g, '');
+  return id;
+}
+
+export function isNotebookCoverItem(item) {
+  return Boolean(item && item.kind === 'Notebook' && String(item.unit || '').startsWith('nb:'));
+}
+
+export function isNotebookPageItem(item) {
+  return Boolean(item && item.kind === 'Notebook' && String(item.unit || '').startsWith('pg:'));
+}
+
+export function isStickyNoteItem(item) {
+  return Boolean(item && item.kind === 'Notebook' && !isNotebookCoverItem(item) && !isNotebookPageItem(item));
+}
+
+export function calcSheetLineMetrics(linesCount = NOTEBOOK_DEFAULT_LINES, targetHeightPx = 468) {
+  const lines = clampNotebookLines(linesCount);
+  const rawLineH = targetHeightPx / lines;
+  const lineHeight = Math.round(Math.max(14, Math.min(54, rawLineH)) * 10) / 10;
+  const fontSize = Math.round(Math.max(11.5, Math.min(20, lineHeight * 0.56)) * 10) / 10;
+  const sheetHeight = Math.round(lines * lineHeight);
+  return { lines, lineHeight, fontSize, sheetHeight };
+}
+
+
 
 

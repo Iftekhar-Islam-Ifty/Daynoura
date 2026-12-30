@@ -42,6 +42,18 @@ import {
   toggleNoteChecklistAt,
   noteChecklistStats,
   noteWordCount,
+  NOTEBOOK_MIN_LINES,
+  NOTEBOOK_MAX_LINES,
+  NOTEBOOK_DEFAULT_LINES,
+  clampNotebookLines,
+  encodeNotebookUnit,
+  parseNotebookUnit,
+  encodeNotebookPageUnit,
+  parseNotebookPageUnit,
+  isNotebookCoverItem,
+  isNotebookPageItem,
+  isStickyNoteItem,
+  calcSheetLineMetrics,
 } from '../src/lib/visuals.js';
 
 test('XSS escaping neutralizes HTML, attributes, and script payloads', () => {
@@ -255,6 +267,7 @@ test('Daynoura brand icons exist locally with exact PNG dimensions, ICO header, 
     ['public/icons/daynoura-192.png', 192, 192],
     ['public/icons/daynoura-512.png', 512, 512],
     ['public/apple-touch-icon.png', 180, 180],
+    ['public/play-store-feature-1024x500.png', 1024, 500],
   ];
   for (const [rel, w, h] of expectedPngs) {
     const full = path.join(process.cwd(), rel);
@@ -639,4 +652,118 @@ test('Today weekstrip includes arbitrary date picker, week shift controls, and h
   assert.match(css, /\.week-date-native/);
   assert.match(css, /touch-action:\s*pan-y/);
 });
+
+test('Subject notebooks encode cover/style/lines under 40 chars, compute fixed-line sheet metrics, and round-trip via Supabase', () => {
+  assert.equal(clampNotebookLines(2), NOTEBOOK_MIN_LINES);
+  assert.equal(clampNotebookLines(99), NOTEBOOK_MAX_LINES);
+  assert.equal(clampNotebookLines('invalid'), NOTEBOOK_DEFAULT_LINES);
+
+  const encodedCover = encodeNotebookUnit({ cover: 'ocean', style: 'dots', lines: 24, tint: 'lavender' });
+  assert.equal(encodedCover, 'nb:ocean:dots:24:lavender');
+  assert.ok(encodedCover.length <= 40);
+
+  const parsedCover = parseNotebookUnit(encodedCover);
+  assert.deepEqual(parsedCover, { cover: 'ocean', style: 'dots', lines: 24, tint: 'lavender' });
+  assert.equal(parseNotebookUnit('tint:sage'), null);
+
+  const pageUnit = encodeNotebookPageUnit('nb_abc-123');
+  assert.equal(pageUnit, 'pg:nb_abc-123');
+  assert.ok(pageUnit.length <= 40);
+  assert.equal(parseNotebookPageUnit(pageUnit), 'nb_abc-123');
+
+  const m12 = calcSheetLineMetrics(12);
+  const m30 = calcSheetLineMetrics(30);
+  assert.equal(m12.lines, 12);
+  assert.equal(m30.lines, 30);
+  assert.ok(m12.lineHeight > m30.lineHeight);
+  assert.equal(Math.round(m12.lines * m12.lineHeight), m12.sheetHeight);
+  assert.equal(Math.round(m30.lines * m30.lineHeight), m30.sheetHeight);
+
+  const coverItem = {
+    id: 'nb1',
+    kind: 'Notebook',
+    name: 'Biology Notes',
+    date: '2026-12-29',
+    time: '',
+    checked: true,
+    note: '',
+    tag: 'Study',
+    unit: encodedCover,
+    target: 100,
+    value: 2,
+    rate: 20,
+  };
+  const page1Item = {
+    id: 'pg1',
+    kind: 'Notebook',
+    name: 'Cell structure',
+    date: '2026-12-29',
+    time: '',
+    checked: true,
+    note: 'Mitochondria & ribosomes',
+    tag: '',
+    unit: encodeNotebookPageUnit('nb1'),
+    target: 100,
+    value: 1,
+    rate: 20,
+  };
+  const stickyItem = {
+    id: 'st1',
+    kind: 'Notebook',
+    name: 'Quick formula check',
+    date: '2026-12-29',
+    time: '',
+    checked: false,
+    note: 'Review lab sheet before noon',
+    tag: 'Recent work',
+    unit: encodeNoteTint('ivory'),
+    target: 100,
+    value: 0,
+    rate: 20,
+  };
+
+  assert.equal(isNotebookCoverItem(coverItem), true);
+  assert.equal(isNotebookPageItem(coverItem), false);
+  assert.equal(isStickyNoteItem(coverItem), false);
+
+  assert.equal(isNotebookPageItem(page1Item), true);
+  assert.equal(isNotebookCoverItem(page1Item), false);
+  assert.equal(isStickyNoteItem(page1Item), false);
+
+  assert.equal(isStickyNoteItem(stickyItem), true);
+  assert.equal(isNotebookCoverItem(stickyItem), false);
+  assert.equal(isNotebookPageItem(stickyItem), false);
+
+  const st = createDefaultPlannerState();
+  st.items.push(coverItem, page1Item, stickyItem);
+  assert.equal(validatePlannerData(st), true);
+
+  const bundle = buildSupabaseRecordsFromState(st, '2026-12-29T11:00:00.000Z');
+  const restored = buildStateFromSupabaseRows({ plannerItems: bundle.plannerItems });
+
+  const rCover = restored.items.find((x) => x.id === 'nb1');
+  const rPage = restored.items.find((x) => x.id === 'pg1');
+  const rSticky = restored.items.find((x) => x.id === 'st1');
+  assert.deepEqual(parseNotebookUnit(rCover?.unit), parsedCover);
+  assert.equal(rCover?.value, 2);
+  assert.equal(parseNotebookPageUnit(rPage?.unit), 'nb1');
+  assert.equal(rPage?.checked, true);
+  assert.equal(isStickyNoteItem(rSticky), true);
+  assert.equal(parseNoteTint(rSticky?.unit), 'ivory');
+
+  const mainJs = fs.readFileSync(path.join(process.cwd(), 'src', 'main.js'), 'utf8');
+  const css = fs.readFileSync(path.join(process.cwd(), 'src', 'styles', 'glow.css'), 'utf8');
+  assert.match(mainJs, /nb-today-shelf/);
+  assert.match(mainJs, /nb-today-book/);
+  assert.match(mainJs, /nb-opening-cover/);
+  assert.match(mainJs, /nb-turn-leaf/);
+  assert.match(mainJs, /scrollTodayNotebookShelf/);
+  assert.doesNotMatch(mainJs, /covers\s*\.slice\(0,\s*3\)/);
+  assert.match(css, /\.nb-today-shelf-ledge/);
+  assert.match(css, /\.note-sheet\.is-sticky::before/);
+  assert.match(css, /@keyframes nbRealCoverOpen/);
+  assert.match(css, /@keyframes nbRealLeafNext/);
+  assert.match(css, /@keyframes nbRealLeafPrev/);
+});
+
 

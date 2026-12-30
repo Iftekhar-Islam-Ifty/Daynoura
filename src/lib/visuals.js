@@ -58,6 +58,7 @@ const ICON_PATHS = {
   Copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   Printer: '<path d="M6 9V3h12v6"/><rect x="6" y="14" width="12" height="7" rx="1"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/>',
   ListCheck: '<path d="m4 7 1.5 1.5L8 6M4 13l1.5 1.5L8 12M11 7h9M11 13h9M4 19h16"/>',
+  Trash: '<path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>',
 };
 
 export function navIcon(name, size = 18) {
@@ -879,4 +880,55 @@ export function computeShelfLiftTransform(originRect, targetRect) {
   const rotateDeg = dx === 0 ? 0 : Math.max(-4, Math.min(4, Number((dx * -0.008).toFixed(2))));
   return { dx, dy, sx, sy, rotateDeg };
 }
+
+export function filterNotebooksAndSticky({ notebooks = [], stickyNotes = [], query = '' } = {}) {
+  const q = String(query || '').trim().toLowerCase();
+  const safeNbs = Array.isArray(notebooks) ? notebooks : [];
+  const safeSticky = Array.isArray(stickyNotes) ? stickyNotes : [];
+  if (!q) {
+    return { notebooks: safeNbs, stickyNotes: safeSticky };
+  }
+  const matchedNbs = safeNbs.filter((nb) => {
+    const hay = `${nb?.name || ''} ${nb?.tag || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+  const matchedSticky = safeSticky.filter((s) => {
+    const hay = `${s?.name || ''} ${s?.note || ''} ${s?.tag || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+  return { notebooks: matchedNbs, stickyNotes: matchedSticky };
+}
+
+export function computeShelfBookTilt(index = 0, seed = '') {
+  const idx = Math.max(0, Math.floor(Number(index) || 0));
+  const str = String(seed || idx);
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    hash = (hash * 31 + str.charCodeAt(i)) % 997;
+  }
+  const leanPattern = [-1.1, 0, 0.85, -0.5, 1.15, -0.3];
+  const leanDeg = leanPattern[(idx + (hash % 3)) % leanPattern.length];
+  const heightBoost = (hash % 4) * 5; // 0, 5, 10, or 15px natural notebook height variance
+  return { leanDeg, heightBoost };
+}
+
+export function computeShelfReturnTransform(sourceRect, destRect) {
+  if (!sourceRect || !destRect) return null;
+  const sw = Number(sourceRect.width);
+  const sh = Number(sourceRect.height);
+  const dw = Number(destRect.width);
+  const dh = Number(destRect.height);
+  if (![sw, sh, dw, dh].every((n) => Number.isFinite(n) && n > 10)) return null;
+  const scx = Number(sourceRect.left) + sw / 2;
+  const scy = Number(sourceRect.top) + sh / 2;
+  const dcx = Number(destRect.left) + dw / 2;
+  const dcy = Number(destRect.top) + dh / 2;
+  if (![scx, scy, dcx, dcy].every(Number.isFinite)) return null;
+  const dx = Math.round(dcx - scx);
+  const dy = Math.round(dcy - scy);
+  const sx = Math.max(0.16, Math.min(1, Number((dw / sw).toFixed(3))));
+  const sy = Math.max(0.16, Math.min(1, Number((dh / sh).toFixed(3))));
+  return { dx, dy, sx, sy };
+}
+
 

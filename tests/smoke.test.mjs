@@ -60,6 +60,9 @@ import {
   resolveNotebookResumePage,
   computePaperStackLayers,
   computeShelfLiftTransform,
+  filterNotebooksAndSticky,
+  computeShelfBookTilt,
+  computeShelfReturnTransform,
 } from '../src/lib/visuals.js';
 
 test('XSS escaping neutralizes HTML, attributes, and script payloads', () => {
@@ -760,12 +763,12 @@ test('Subject notebooks encode cover/style/lines under 40 chars, compute fixed-l
   const mainJs = fs.readFileSync(path.join(process.cwd(), 'src', 'main.js'), 'utf8');
   const css = fs.readFileSync(path.join(process.cwd(), 'src', 'styles', 'glow.css'), 'utf8');
   assert.match(mainJs, /nb-today-shelf/);
-  assert.match(mainJs, /nb-today-book/);
+  assert.match(mainJs, /nb-shelf-book/);
   assert.match(mainJs, /nb-opening-cover/);
   assert.match(mainJs, /nb-turn-leaf/);
   assert.match(mainJs, /scrollTodayNotebookShelf/);
   assert.doesNotMatch(mainJs, /covers\s*\.slice\(0,\s*3\)/);
-  assert.match(css, /\.nb-today-shelf-ledge/);
+  assert.match(css, /\.nb-shelf-plank/);
   assert.match(css, /\.note-sheet\.is-sticky::before/);
   assert.match(css, /@keyframes nbRealCoverOpen/);
   assert.match(css, /@keyframes nbRealLeafNext/);
@@ -886,4 +889,63 @@ test('Full-screen notebook focus mode computes clamped FLIP shelf-to-cover lift 
   const setFontMatch = mainJs.match(/function setNotebookFont\([\s\S]*?\n\}/);
   assert.ok(setFontMatch && setFontMatch[0].includes('.nb-menu-font-btn'));
 });
+
+test('Decluttered Notebook bookshelf filters notebooks and sticky notes together, computes natural tilt, and returns cleanly to shelf slot', () => {
+  const nbs = [
+    { id: 'n1', name: 'Biology Notes', tag: 'Science' },
+    { id: 'n2', name: 'Daily Journal', tag: 'Personal' },
+  ];
+  const stickies = [
+    { id: 's1', name: 'Lab deadline', note: 'Submit cell diagram', tag: 'Science' },
+    { id: 's2', name: 'Groceries', note: 'Oats and tea', tag: 'Home' },
+  ];
+
+  const all = filterNotebooksAndSticky({ notebooks: nbs, stickyNotes: stickies, query: '' });
+  assert.equal(all.notebooks.length, 2);
+  assert.equal(all.stickyNotes.length, 2);
+
+  const sci = filterNotebooksAndSticky({ notebooks: nbs, stickyNotes: stickies, query: 'science' });
+  assert.deepEqual(sci.notebooks.map((x) => x.id), ['n1']);
+  assert.deepEqual(sci.stickyNotes.map((x) => x.id), ['s1']);
+
+  const tea = filterNotebooksAndSticky({ notebooks: nbs, stickyNotes: stickies, query: 'oats' });
+  assert.equal(tea.notebooks.length, 0);
+  assert.deepEqual(tea.stickyNotes.map((x) => x.id), ['s2']);
+
+  const t1 = computeShelfBookTilt(0, 'biology');
+  const t2 = computeShelfBookTilt(1, 'journal');
+  assert.ok(t1.leanDeg >= -2 && t1.leanDeg <= 2);
+  assert.ok(t1.heightBoost >= 0 && t1.heightBoost <= 15);
+  assert.deepEqual(t1, computeShelfBookTilt(0, 'biology'));
+  assert.ok(typeof t2.leanDeg === 'number');
+
+  assert.equal(computeShelfReturnTransform(null, { left: 0, top: 0, width: 100, height: 140 }), null);
+  const ret = computeShelfReturnTransform(
+    { left: 45, top: 120, width: 300, height: 420 },
+    { left: 24, top: 280, width: 108, height: 152 }
+  );
+  assert.ok(ret);
+  assert.equal(Math.round(ret.dx), (24 + 54) - (45 + 150));
+  assert.equal(Math.round(ret.dy), (280 + 76) - (120 + 210));
+  assert.ok(Math.abs(ret.sx - 0.36) < 0.005);
+  assert.ok(Math.abs(ret.sy - 0.362) < 0.005);
+
+  const mainJs = fs.readFileSync(path.join(process.cwd(), 'src', 'main.js'), 'utf8');
+  const css = fs.readFileSync(path.join(process.cwd(), 'src', 'styles', 'glow.css'), 'utf8');
+
+  assert.ok(mainJs.includes('<h2>Notebook</h2>'), 'Expected renamed Notebook heading');
+  assert.ok(!mainJs.includes('<h2>Notes & Notebooks</h2>'), 'Old Notes & Notebooks heading must be removed');
+  assert.ok(mainJs.includes('nb-shelf-cabinet'));
+  assert.ok(mainJs.includes('nb-shelf-book'));
+  assert.ok(mainJs.includes('nb-shelf-slip'));
+  assert.ok(mainJs.includes('toggleStickyCapture'));
+  assert.ok(mainJs.includes('playNotebookReturnToShelf'));
+  assert.ok(mainJs.includes('data-nb-shelf-id='));
+  assert.ok(css.includes('.nb-shelf-cabinet'));
+  assert.ok(css.includes('.nb-shelf-plank'));
+  assert.ok(css.includes('.nb-shelf-wall-pins'));
+  assert.ok(css.includes('.nb-shelf-ledge-pins'));
+  assert.ok(css.includes('.nb-return-ghost'));
+});
+
 

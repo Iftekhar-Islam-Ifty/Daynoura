@@ -53,6 +53,9 @@ import {
   resolveNotebookResumePage,
   computePaperStackLayers,
   computeShelfLiftTransform,
+  filterNotebooksAndSticky,
+  computeShelfBookTilt,
+  computeShelfReturnTransform,
 } from './lib/visuals.js';
 import {
   esc,
@@ -247,6 +250,7 @@ let noteSort = 'newest';
 let noteDraftPinned = false;
 let noteDraftTint = 'default';
 let stickyQuickTint = 'default';
+let stickyCaptureOpen = false;
 let activeNotebookId = '';
 let activeNotebookPageIndex = 0;
 let notebookViewMode = 'page'; // 'cover' | 'page'
@@ -257,6 +261,7 @@ let notebookSettingsOpen = false;
 let notebookIndexOpen = false;
 let notebookMenuOpen = false;
 let nbLiftOriginRect = null;
+let nbClosingToShelf = null;
 let nbKbOpen = false;
 let nbVvCleanup = null;
 let nbSaveTimer = null;
@@ -1006,17 +1011,24 @@ function render() {
   const syncText = formatSyncLabel(syncState);
   const syncClass = syncStatusClass(syncText);
 
+  const isNotebookSection = view === 'Notes' || view === 'Notebook';
+  const topTitle = view === 'Today' && date !== today() ? 'Day view' : isNotebookSection ? 'Notebook' : view;
+
   $('topbar').innerHTML = `
     <div class="flex" style="flex-wrap:nowrap">
       <button type="button" id="menu" class="icon-btn" onclick="toggleDrawer()" aria-label="Open menu">${navIcon('Menu', 18)}</button>
-      <h2>${esc(view === 'Today' && date !== today() ? 'Day view' : view)}</h2>
+      <h2>${esc(topTitle)}</h2>
     </div>
-    <div class="date-nav">
-      <button type="button" onclick="shift(-1)" aria-label="Previous day">${navIcon('ChevronLeft', 16)}</button>
-      <input aria-label="Date" type="date" value="${esc(date)}" min="1000-01-01" max="9999-12-31" onchange="if(value&&validity.valid)goCurrentView(value)">
-      <button type="button" onclick="shift(1)" aria-label="Next day">${navIcon('ChevronRight', 16)}</button>
-      <button type="button" class="today-chip" onclick="go('Today',today())">Today</button>
-    </div>
+    ${
+      isNotebookSection
+        ? ''
+        : `<div class="date-nav">
+            <button type="button" onclick="shift(-1)" aria-label="Previous day">${navIcon('ChevronLeft', 16)}</button>
+            <input aria-label="Date" type="date" value="${esc(date)}" min="1000-01-01" max="9999-12-31" onchange="if(value&&validity.valid)goCurrentView(value)">
+            <button type="button" onclick="shift(1)" aria-label="Next day">${navIcon('ChevronRight', 16)}</button>
+            <button type="button" class="today-chip" onclick="go('Today',today())">Today</button>
+          </div>`
+    }
     <div class="top-actions">
       <button type="button" id="syncPill" class="${esc(syncClass)}" onclick="go('Account')" title="View sync status & account">${esc(syncText)}</button>
       <button type="button" class="icon-btn" onclick="toggleDark()" title="${db.dark ? 'Switch to light mode' : 'Switch to dark mode'}" aria-label="Toggle light and dark mode">${navIcon(db.dark ? 'Sun' : 'Moon', 17)}</button>
@@ -3872,6 +3884,47 @@ function openNotebookFromToday(rawId, originEl = null) {
   if (rect && !nbLiftOriginRect) nbLiftOriginRect = rect;
 }
 
+function playNotebookReturnToShelf(ghostData) {
+  if (!ghostData || !ghostData.id || !ghostData.rect) return;
+  const reduced =
+    document.body.classList.contains('still') ||
+    (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  if (reduced) return;
+
+  const targetSlot = document.querySelector(`[data-nb-shelf-id="${ghostData.id}"]`);
+  if (!targetSlot) return;
+  const destRect = targetSlot.getBoundingClientRect();
+  const delta = computeShelfReturnTransform(ghostData.rect, destRect);
+  if (!delta) return;
+
+  const ghost = document.createElement('div');
+  ghost.className = 'nb-return-ghost';
+  ghost.setAttribute('aria-hidden', 'true');
+  ghost.style.left = `${ghostData.rect.left}px`;
+  ghost.style.top = `${ghostData.rect.top}px`;
+  ghost.style.width = `${ghostData.rect.width}px`;
+  ghost.style.height = `${ghostData.rect.height}px`;
+  ghost.style.setProperty('--nb-cover', ghostData.cover);
+  ghost.style.setProperty('--nb-spine', ghostData.spine);
+  ghost.style.setProperty('--nb-ink', ghostData.ink);
+  ghost.innerHTML = `<span class="nb-return-ghost-spine"></span><strong class="nb-return-ghost-title">${esc(ghostData.title || '')}</strong>`;
+
+  targetSlot.style.visibility = 'hidden';
+  document.body.appendChild(ghost);
+  void ghost.offsetWidth;
+
+  requestAnimationFrame(() => {
+    ghost.style.transition = 'transform 560ms cubic-bezier(.22,.72,.2,1), opacity 480ms ease, border-radius 520ms ease';
+    ghost.style.transform = `translate3d(${delta.dx}px, ${delta.dy}px, 0) scale(${delta.sx}, ${delta.sy})`;
+    ghost.style.opacity = '0.94';
+  });
+
+  setTimeout(() => {
+    targetSlot.style.visibility = '';
+    ghost.remove();
+  }, 600);
+}
+
 function closeNotebook() {
   flushActiveNotebookPage(true);
   teardownNbKeyboardWatch();
@@ -3879,6 +3932,26 @@ function closeNotebook() {
     clearTimeout(nbLeafCleanupTimer);
     nbLeafCleanupTimer = null;
   }
+
+  const closingNb = activeNotebookId ? byId(activeNotebookId) : null;
+  const closingEl = document.querySelector('.nb-closed-cover') || document.querySelector('#nbActiveSheet');
+  let ghostData = null;
+  if (closingNb && isNotebookCoverItem(closingNb) && closingEl) {
+    const r = closingEl.getBoundingClientRect();
+    if (r.width > 20 && r.height > 20) {
+      const cfg = getNotebookConfig(closingNb);
+      const cov = getNotebookCover(cfg.cover);
+      ghostData = {
+        id: safeId(closingNb.id),
+        rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+        cover: cov.cover,
+        spine: cov.spine,
+        ink: cov.ink,
+        title: closingNb.name || 'Notebook',
+      };
+    }
+  }
+
   activeNotebookId = '';
   view = 'Notes';
   notebookViewMode = 'page';
@@ -3889,8 +3962,13 @@ function closeNotebook() {
   nbLiftOriginRect = null;
   nbTurningSnapshot = null;
   nbClosingCoverSnapshot = null;
+  nbClosingToShelf = ghostData;
   render();
-  window.scrollTo(0, 0);
+  if (nbClosingToShelf) {
+    const pending = nbClosingToShelf;
+    nbClosingToShelf = null;
+    playNotebookReturnToShelf(pending);
+  }
 }
 
 function captureNbPageSnapshot(nb, page, idx, total, dir) {
@@ -4511,85 +4589,138 @@ function renderRuledNoteCard(x, compact = false, idx = 0) {
         ? ''
         : `<div class="note-sheet-foot">
             <button type="button" class="note-foot-btn" onclick="event.stopPropagation();copyNoteItem('${id}')" aria-label="Copy sticky note">${navIcon('Copy', 13)}<span>Copy</span></button>
-            <button type="button" class="note-foot-btn" onclick="event.stopPropagation();moveStickyToNotebook('${id}')" title="Move to a subject notebook" aria-label="Move to a subject notebook">${navIcon('Notes', 13)}<span>Notebook</span></button>
+            <button type="button" class="note-foot-btn" onclick="event.stopPropagation();moveStickyToNotebook('${id}')" title="Move to a notebook" aria-label="Move to a notebook">${navIcon('Notes', 13)}<span>Move</span></button>
+            <button type="button" class="note-foot-btn is-danger" onclick="event.stopPropagation();removeItem('${id}')" title="Delete sticky note" aria-label="Delete sticky note">${navIcon('Trash', 13)}</button>
           </div>`
     }
   </article>`;
 }
 
-function renderNotebookCoverCard(nb) {
+function renderShelfBookButton(nb, idx = 0, mode = 'page') {
   const id = safeId(nb.id);
   const cfg = getNotebookConfig(nb);
   const cov = getNotebookCover(cfg.cover);
   const pagesList = getNotebookPages(id);
   const pageCount = Math.max(1, pagesList.length);
-  const styleLabel = PAPER_STYLES.find((p) => p.key === cfg.style)?.label || 'Ruled';
+  const hasBookmark = getNotebookRibbonIndex(pagesList) >= 0;
   const pinned = Boolean(nb.checked);
+  const { leanDeg, heightBoost } = computeShelfBookTilt(idx, nb.id || nb.name);
+  const clickFn = mode === 'today' ? `openNotebookFromToday('${id}', this)` : `openNotebook('${id}', null, this)`;
+  const subj = String(nb.tag || '').trim();
+  const baseH = mode === 'today' ? 124 : 148;
+  const bookH = baseH + Math.min(mode === 'today' ? 10 : 14, heightBoost);
 
-  return `<article class="nb-cover-card ${pinned ? 'is-pinned' : ''}" style="--nb-cover:${cov.cover};--nb-spine:${cov.spine};--nb-foil:${cov.foil};--nb-ink:${cov.ink}" onclick="openNotebook('${id}', null, this)">
-    <span class="nb-cover-spine" aria-hidden="true"></span>
-    <span class="nb-cover-edges" aria-hidden="true"></span>
-    <div class="nb-cover-top">
-      <span class="nb-cover-subject">${esc(nb.tag || 'General')}</span>
-      <div class="nb-cover-actions">
-        <button type="button" class="nb-cover-ico ${pinned ? 'is-on' : ''}" onclick="event.stopPropagation();toggleNotebookPin('${id}')" title="${pinned ? 'Unpin notebook' : 'Pin notebook'}" aria-label="Pin ${esc(nb.name)}" aria-pressed="${pinned}">${navIcon('Pin', 13)}</button>
-        <button type="button" class="nb-cover-ico" onclick="event.stopPropagation();openCreateNotebookModal('${id}')" title="Notebook settings" aria-label="Edit ${esc(nb.name)}">${navIcon('Notebook', 13)}</button>
+  return `<button type="button" class="nb-shelf-book${pinned ? ' is-pinned' : ''}" data-nb-shelf-id="${id}" style="--nb-cover:${cov.cover};--nb-spine:${cov.spine};--nb-foil:${cov.foil};--nb-ink:${cov.ink};--nb-lean:${leanDeg}deg;height:${bookH}px" onclick="${clickFn}" title="${esc(nb.name || 'Notebook')}${subj ? ` — ${esc(subj)}` : ''}">
+    <span class="nb-shelf-book-spine" aria-hidden="true"></span>
+    <span class="nb-shelf-book-stitch" aria-hidden="true"></span>
+    <span class="nb-shelf-book-pages" aria-hidden="true"></span>
+    ${hasBookmark ? '<span class="nb-shelf-book-ribbon" aria-hidden="true"></span>' : ''}
+    <span class="nb-shelf-book-body">
+      ${subj ? `<span class="nb-shelf-book-subj">${esc(subj)}</span>` : '<span class="nb-shelf-book-subj is-empty" aria-hidden="true">&nbsp;</span>'}
+      <strong class="nb-shelf-book-title">${esc(nb.name || 'Notebook')}</strong>
+      <span class="nb-shelf-book-meta num">${pageCount}p</span>
+    </span>
+  </button>`;
+}
+
+function renderShelfStickySlip(x, idx = 0) {
+  const id = safeId(x.id);
+  const tint = parseNoteTint(x.unit);
+  const pinned = Boolean(x.checked);
+  const tiltCls = ['is-tilt-a', 'is-tilt-b', 'is-tilt-c'][idx % 3];
+  const label = String(x.name || 'Sticky note').trim() || 'Sticky note';
+  return `<button type="button" class="nb-shelf-slip ${tiltCls}${pinned ? ' is-pinned' : ''}" data-note-tint="${esc(tint)}" onclick="openNoteEditor('${id}')" title="${esc(label)}">
+    <span class="nb-shelf-pin-dot" aria-hidden="true"></span>
+    <span class="nb-shelf-slip-text">${esc(label)}</span>
+  </button>`;
+}
+
+function renderNotebookBookshelf({ covers = [], stickyNotes = [], mode = 'page', query = '' } = {}) {
+  const isToday = mode === 'today';
+  const hasQuery = Boolean(String(query || '').trim());
+  const pinnedFirst = [...stickyNotes].sort((a, b) => Number(Boolean(b.checked)) - Number(Boolean(a.checked)));
+  const anchoredSlips = pinnedFirst.slice(0, isToday ? 2 : 3);
+
+  const booksHtml = covers.length
+    ? covers.map((nb, i) => renderShelfBookButton(nb, i, mode)).join('')
+    : hasQuery
+      ? `<span class="nb-shelf-empty-line">No notebooks match “${esc(query)}”</span>`
+      : `<button type="button" class="nb-shelf-empty-slot" onclick="openCreateNotebookModal()">
+          <span class="nb-shelf-empty-plus" aria-hidden="true">＋</span>
+          <span>New notebook</span>
+        </button>`;
+
+  const wallPinsHtml =
+    anchoredSlips.length
+      ? `<div class="nb-shelf-wall-pins" aria-label="Pinned sticky notes on shelf">
+          ${anchoredSlips.map((s, i) => renderShelfStickySlip(s, i)).join('')}
+        </div>`
+      : '';
+
+  const ledgePinsHtml =
+    anchoredSlips.length
+      ? `<div class="nb-shelf-ledge-pins" aria-label="Sticky notes on shelf ledge">
+          ${anchoredSlips.map((s, i) => renderShelfStickySlip(s, i)).join('')}
+        </div>`
+      : '';
+
+  const scrollable = covers.length > (isToday ? 2 : 4);
+
+  return `<div class="nb-shelf-cabinet${isToday ? ' is-today' : ''}${anchoredSlips.length ? ' has-slips' : ''}">
+    <div class="nb-shelf-bay">
+      <div class="nb-shelf-track-wrap${scrollable ? ' is-scrollable' : ''}">
+        <div class="nb-shelf-track${isToday ? ' nb-today-shelf' : ''}" role="region" aria-label="Notebook bookshelf">
+          ${booksHtml}
+        </div>
       </div>
+      ${wallPinsHtml}
     </div>
-    <div class="nb-cover-plate">
-      <h4>${esc(nb.name || 'Notebook')}</h4>
-    </div>
-    <div class="nb-cover-foot num">
-      <span>${pageCount} ${pageCount === 1 ? 'page' : 'pages'} · ${cfg.lines} lines</span>
-      <span class="nb-cover-style-lbl">${esc(styleLabel)}</span>
-    </div>
-  </article>`;
+    <div class="nb-shelf-plank" aria-hidden="true"></div>
+    ${ledgePinsHtml}
+  </div>`;
+}
+
+function renderNotebookCoverCard(nb, idx = 0) {
+  return renderShelfBookButton(nb, idx, 'page');
+}
+
+function renderNotebookShelfRegionHtml() {
+  const allCovers = getNotebookCovers();
+  const allSticky = getNoteItems();
+  const { notebooks: matchedCovers, stickyNotes: matchedSticky } = filterNotebooksAndSticky({
+    notebooks: allCovers,
+    stickyNotes: allSticky,
+    query: noteSearch,
+  });
+  return renderNotebookBookshelf({
+    covers: matchedCovers,
+    stickyNotes: matchedSticky,
+    mode: 'page',
+    query: noteSearch,
+  });
 }
 
 function renderNotesShelfHtml() {
-  const all = getNoteItems();
-  const list = getFilteredNotes();
-  if (!all.length) {
-    return `<article class="note-sheet is-sticky note-empty-card" data-note-tint="ivory" onclick="openNoteEditor()">
-      <div class="note-ruled-body">
-        <p class="note-ruled-line"><strong>Stick a quick reminder or short note.</strong></p>
-        <p class="note-ruled-line">Use sticky notes for fast thoughts, checklists, or recent tasks.</p>
-      </div>
-      <div style="margin-top:10px">${btn('＋ New sticky note', 'openNoteEditor()', 'primary')}</div>
-    </article>`;
+  const allCovers = getNotebookCovers();
+  const allSticky = getNoteItems();
+  const { stickyNotes: list } = filterNotebooksAndSticky({
+    notebooks: allCovers,
+    stickyNotes: allSticky,
+    query: noteSearch,
+  });
+
+  if (!allSticky.length) {
+    return `<p class="nb-sticky-quiet-empty">No sticky notes yet — tap <strong>+ Sticky note</strong> to pin one to the shelf.</p>`;
   }
   if (!list.length) {
-    return `<article class="note-sheet note-empty-card" data-note-tint="default">
-      <div class="note-ruled-body">
-        <p class="note-ruled-line">No sticky notes match your search or filter.</p>
-      </div>
-      <div style="margin-top:10px">${btn('Show all sticky notes', "setNoteFilter('all');setNoteSearch('',true)")}</div>
-    </article>`;
+    return `<p class="nb-sticky-quiet-empty">No sticky notes match “${esc(noteSearch)}”.</p>`;
   }
 
-  const showPinnedSplit = noteFilter === 'all' && !noteSearch.trim();
-  if (showPinnedSplit) {
-    const pinned = list.filter((x) => x.checked);
-    const others = list.filter((x) => !x.checked);
-    let out = '';
-    if (pinned.length) {
-      out += `<div class="notes-group">
-        <div class="notes-group-head"><h3>Pinned sticky notes</h3><span class="dim num">${pinned.length} ${pinned.length === 1 ? 'note' : 'notes'}</span></div>
-        <div class="notes-grid">${pinned.map((x, i) => renderRuledNoteCard(x, false, i)).join('')}</div>
-      </div>`;
-    }
-    if (others.length) {
-      out += `<div class="notes-group">
-        <div class="notes-group-head"><h3>${pinned.length ? 'Recent sticky notes' : 'All sticky notes'}</h3><span class="dim num">${others.length} ${others.length === 1 ? 'note' : 'notes'}</span></div>
-        <div class="notes-grid">${others.map((x, i) => renderRuledNoteCard(x, false, i)).join('')}</div>
-      </div>`;
-    }
-    return out;
-  }
+  const ordered = [...list].sort(
+    (a, b) => Number(Boolean(b.checked)) - Number(Boolean(a.checked)) || String(b.date || '').localeCompare(String(a.date || ''))
+  );
 
-  return `<div class="notes-group">
-    <div class="notes-grid">${list.map((x, i) => renderRuledNoteCard(x, false, i)).join('')}</div>
-  </div>`;
+  return `<div class="notes-grid">${ordered.map((x, i) => renderRuledNoteCard(x, false, i)).join('')}</div>`;
 }
 
 function notebookReaderPage(nb) {
@@ -5261,9 +5392,9 @@ function scrollTodayNotebookShelf(dir) {
   if (!track) return;
   const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
   if (maxScroll <= 0) return;
-  const firstBook = track.querySelector('.nb-today-book');
-  const gap = parseFloat(getComputedStyle(track).columnGap || getComputedStyle(track).gap || '10') || 10;
-  const stride = firstBook ? Math.round(firstBook.getBoundingClientRect().width + gap) : 122;
+  const firstBook = track.querySelector('.nb-shelf-book, .nb-today-book');
+  const gap = parseFloat(getComputedStyle(track).columnGap || getComputedStyle(track).gap || '12') || 12;
+  const stride = firstBook ? Math.round(firstBook.getBoundingClientRect().width + gap) : 118;
   const visibleSteps = Math.max(1, Math.floor((track.clientWidth + gap) / stride));
   const step = Math.max(stride, visibleSteps * stride);
   const start = track.scrollLeft;
@@ -5307,86 +5438,41 @@ function scrollTodayNotebookShelf(dir) {
 function notesCard() {
   const covers = getNotebookCovers();
   const stickyAll = getNoteItems();
-  const pinnedStickyFirst = sortNotesList(stickyAll, 'newest').sort((a, b) => Number(Boolean(b.checked)) - Number(Boolean(a.checked)));
-  const previewSticky = pinnedStickyFirst.slice(0, 2);
-  const subText = covers.length
-    ? `${covers.length} ${covers.length === 1 ? 'subject notebook' : 'subject notebooks'}${stickyAll.length ? ` · ${stickyAll.length} sticky` : ''}`
-    : stickyAll.length
-      ? `${stickyAll.length} sticky ${stickyAll.length === 1 ? 'note' : 'notes'} · No notebooks yet`
-      : 'Subject notebooks & sticky pad';
+  const previewSticky = sortNotesList(stickyAll, 'newest')
+    .sort((a, b) => Number(Boolean(b.checked)) - Number(Boolean(a.checked)))
+    .slice(0, 2);
 
   return `<article class="notes-today-card">
     <div class="notes-today-head">
-      <div>
-        <h3>Notebooks Shelf</h3>
-        <span class="notes-today-sub num">${esc(subText)}</span>
-      </div>
+      <h3>Notebook</h3>
       <div class="med-card-actions">
         ${
           covers.length > 3
-            ? `<button type="button" class="mini nb-shelf-arrow" onclick="scrollTodayNotebookShelf(-1)" title="Scroll notebooks left" aria-label="Scroll notebooks left">${navIcon('ChevronLeft', 14)}</button>
-               <button type="button" class="mini nb-shelf-arrow" onclick="scrollTodayNotebookShelf(1)" title="Scroll notebooks right" aria-label="Scroll notebooks right">${navIcon('ChevronRight', 14)}</button>`
+            ? `<button type="button" class="mini nb-shelf-arrow" onclick="scrollTodayNotebookShelf(-1)" title="Scroll shelf left" aria-label="Scroll shelf left">${navIcon('ChevronLeft', 14)}</button>
+               <button type="button" class="mini nb-shelf-arrow" onclick="scrollTodayNotebookShelf(1)" title="Scroll shelf right" aria-label="Scroll shelf right">${navIcon('ChevronRight', 14)}</button>`
             : ''
         }
-        ${btn('＋', 'openCreateNotebookModal()', 'mini', 'New subject notebook')}
-        ${btn('↗', "activeNotebookId='';go('Notes')", 'mini', 'Open Shelf & Notes')}
+        ${btn('＋', 'openCreateNotebookModal()', 'mini', 'New notebook')}
+        ${btn('↗', "activeNotebookId='';go('Notes')", 'mini', 'Open Notebook')}
       </div>
     </div>
-    ${
-      covers.length
-        ? `<div class="nb-today-shelf-wrap${covers.length > 3 ? ' is-scrollable' : ''}">
-            <div class="nb-today-shelf" role="region" aria-label="Subject notebooks shelf">
-              ${covers
-                .map((nb) => {
-                  const cfg = getNotebookConfig(nb);
-                  const cov = getNotebookCover(cfg.cover);
-                  const count = Math.max(1, getNotebookPages(nb.id).length);
-                  const styleShort = (PAPER_STYLES.find((p) => p.key === cfg.style)?.label || 'Ruled').split(' ')[0];
-                  return `<button type="button" class="nb-today-book ${nb.checked ? 'is-pinned' : ''}" style="--nb-cover:${cov.cover};--nb-spine:${cov.spine};--nb-foil:${cov.foil};--nb-ink:${cov.ink}" onclick="openNotebookFromToday('${safeId(nb.id)}', this)" title="${esc(nb.name || 'Notebook')}">
-                    <span class="nb-today-book-spine" aria-hidden="true"></span>
-                    <span class="nb-today-book-edges" aria-hidden="true"></span>
-                    <span class="nb-today-book-subj">${esc(nb.tag || 'General')}</span>
-                    <strong class="nb-today-book-title">${esc(nb.name || 'Notebook')}</strong>
-                    <span class="nb-today-book-meta num">${count}p · ${cfg.lines}L · ${esc(styleShort)}</span>
-                  </button>`;
-                })
-                .join('')}
-            </div>
-            <div class="nb-today-shelf-ledge" aria-hidden="true"></div>
-          </div>`
-        : `<div class="nb-today-empty-shelf">
-            <div class="nb-today-empty-copy">
-              <strong>Start a subject notebook</strong>
-              <span>Set custom lines per page and swipe through real pages.</span>
-            </div>
-            <div class="nb-today-empty-btns">
-              ${btn('Start "Everyday"', 'startEverydayNotebook()', 'primary')}
-              ${btn('Custom', 'openCreateNotebookModal()', 'mini')}
-            </div>
-          </div>`
-    }
-    ${
-      previewSticky.length
-        ? `<div class="nb-today-sticky-strip">
-            <span class="nb-today-sticky-lbl">Sticky</span>
-            <div class="nb-today-sticky-slips">
-              ${previewSticky
-                .map((x) => {
-                  const tint = parseNoteTint(x.unit);
-                  return `<button type="button" class="nb-today-sticky-slip" data-note-tint="${esc(tint)}" onclick="openNoteEditor('${safeId(x.id)}')" title="${esc(x.name || 'Sticky note')}">
-                    <span class="nb-today-slip-title">${esc(x.name || 'Sticky note')}</span>
-                  </button>`;
-                })
-                .join('')}
-            </div>
-          </div>`
-        : ''
-    }
+    ${renderNotebookBookshelf({ covers, stickyNotes: previewSticky, mode: 'today' })}
     <div class="notes-today-foot">
       ${btn('＋ Sticky note', 'openNoteEditor()', 'mini')}
-      ${link('Open Shelf', 'Notes')}
+      ${link('Open shelf', 'Notes')}
     </div>
   </article>`;
+}
+
+function toggleStickyCapture(forceState) {
+  stickyCaptureOpen = typeof forceState === 'boolean' ? forceState : !stickyCaptureOpen;
+  render();
+  if (stickyCaptureOpen) {
+    requestAnimationFrame(() => {
+      const inp = document.querySelector('#stickyCaptureForm input[name="name"]');
+      if (inp) inp.focus();
+    });
+  }
 }
 
 function notesPage() {
@@ -5398,95 +5484,56 @@ function notesPage() {
     activeNotebookId = '';
   }
 
-  const covers = getNotebookCovers();
-  const allSticky = getNoteItems();
   const tags = getUniqueNoteTags();
-
   if (noteFilter.startsWith('tag:') && !tags.some((t) => t.toLowerCase() === noteFilter.slice(4).toLowerCase())) {
     noteFilter = 'all';
   }
 
   return `<div class="notes-page">
-    <div class="notes-page-head">
-      <div>
-        <h2>Notes & Notebooks</h2>
-        <p class="notes-page-sub num">${covers.length} ${covers.length === 1 ? 'notebook' : 'notebooks'} · ${allSticky.length} sticky ${allSticky.length === 1 ? 'note' : 'notes'}</p>
+    <div class="sr-only"><h2>Notebook</h2></div>
+    <div class="nb-top-row">
+      <div class="nb-unified-search">
+        <span class="notes-search-ico" aria-hidden="true">${navIcon('Search', 15)}</span>
+        <input id="noteSearchInput" type="search" value="${esc(noteSearch)}" placeholder="Search notebooks and sticky notes…" aria-label="Search notebooks and sticky notes" oninput="setNoteSearch(value)">
+        ${noteSearch ? `<button type="button" class="nb-search-clear" onclick="setNoteSearch('', true)" aria-label="Clear search">✕</button>` : ''}
       </div>
       <div class="notes-head-actions">
-        ${btn('＋ Sticky note', 'openNoteEditor()', 'mini')}
+        <button type="button" class="mini ${stickyCaptureOpen ? 'is-active-toggle' : ''}" onclick="toggleStickyCapture()">＋ Sticky note</button>
         ${btn('＋ New notebook', 'openCreateNotebookModal()', 'primary')}
       </div>
     </div>
 
-    <div class="nb-shelf-section">
-      <div class="notes-group-head">
-        <h3>Subject notebooks</h3>
-        <span class="dim num">${covers.length} ${covers.length === 1 ? 'book' : 'books'}</span>
-      </div>
-      ${
-        covers.length
-          ? `<div class="nb-shelf-grid">${covers.map(renderNotebookCoverCard).join('')}</div>`
-          : `<div class="nb-shelf-empty">
-              <div>
-                <strong>Open a real multi-page notebook</strong>
-                <p class="dim">Create a notebook for any subject, choose how many lines fit on a page, and swipe through pages.</p>
-              </div>
-              <div class="row">
-                ${btn('Start "Everyday" notebook', 'startEverydayNotebook()', 'primary')}
-                ${btn('Custom subject', 'openCreateNotebookModal()')}
-              </div>
-            </div>`
-      }
-    </div>
+    ${
+      stickyCaptureOpen
+        ? `<form id="stickyCaptureForm" class="notes-capture-bar" onsubmit="event.preventDefault();quickSaveNote(this)">
+            <input name="name" type="text" maxlength="160" placeholder="Quick sticky note…" aria-label="Quick sticky note" required>
+            <input name="tag" type="text" maxlength="48" list="noteTagList" placeholder="Tag" aria-label="Note tag" class="nb-capture-tag">
+            <div class="sticky-quick-tints" role="group" aria-label="Sticky note color">
+              ${NOTE_TINTS.map((t) => {
+                const swatch = t.key === 'default' ? '#fef1aa' : t.key === 'ivory' ? '#ffe5b8' : t.key === 'sage' ? '#d4efca' : t.key === 'rose' ? '#ffd3e0' : '#dfd8ff';
+                const lbl = t.key === 'default' ? 'Classic Yellow' : t.label;
+                return `<button type="button" class="note-tint-dot sm ${stickyQuickTint === t.key ? 'is-on' : ''}" data-note-tint="${esc(t.key)}" style="--swatch:${swatch}" onclick="setStickyQuickTint('${esc(t.key)}')" title="${esc(lbl)}" aria-label="${esc(lbl)} sticky note"></button>`;
+              }).join('')}
+            </div>
+            <div class="nb-capture-actions">
+              <button type="submit" class="primary">Stick</button>
+              <button type="button" class="icon-btn nb-capture-expand" onclick="toggleStickyCapture(false);openNoteEditor()" title="Full sticky note editor" aria-label="Open full sticky note editor">${navIcon('ListCheck', 15)}</button>
+              <button type="button" class="icon-btn nb-capture-close" onclick="toggleStickyCapture(false)" aria-label="Close sticky note bar">✕</button>
+            </div>
+            <datalist id="noteTagList">${tags.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
+          </form>`
+        : ''
+    }
 
-    <div class="sticky-desk-section">
-      <div class="notes-group-head">
-        <h3>Sticky & short notes</h3>
-        <span class="dim num">${allSticky.length} ${allSticky.length === 1 ? 'note' : 'notes'}</span>
-      </div>
+    <section class="nb-shelf-section" aria-label="Notebooks">
+      <div class="notes-group-head"><h3>Notebooks</h3></div>
+      <div id="nbShelfRegion">${renderNotebookShelfRegionHtml()}</div>
+    </section>
 
-      <form class="notes-capture-bar" onsubmit="event.preventDefault();quickSaveNote(this)">
-        <div class="notes-capture-fields">
-          <input name="name" type="text" maxlength="160" placeholder="Stick a quick reminder or work note…" aria-label="Quick sticky note" required>
-          <input name="tag" type="text" maxlength="48" list="noteTagList" placeholder="Tag (optional)" aria-label="Note tag">
-        </div>
-        <div class="sticky-quick-tints" role="group" aria-label="Sticky note color">
-          ${NOTE_TINTS.map((t) => {
-            const swatch = t.key === 'default' ? '#fef1aa' : t.key === 'ivory' ? '#ffe5b8' : t.key === 'sage' ? '#d4efca' : t.key === 'rose' ? '#ffd3e0' : '#dfd8ff';
-            const lbl = t.key === 'default' ? 'Classic Yellow' : t.label;
-            return `<button type="button" class="note-tint-dot sm ${stickyQuickTint === t.key ? 'is-on' : ''}" data-note-tint="${esc(t.key)}" style="--swatch:${swatch}" onclick="setStickyQuickTint('${esc(t.key)}')" title="${esc(lbl)}" aria-label="${esc(lbl)} sticky note"></button>`;
-          }).join('')}
-        </div>
-        <button type="submit" class="primary">Stick note</button>
-        <datalist id="noteTagList">${tags.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
-      </form>
-
-      <div class="notes-toolbar">
-        <div class="notes-search-wrap">
-          <span class="notes-search-ico" aria-hidden="true">${navIcon('Search', 15)}</span>
-          <input id="noteSearchInput" type="search" value="${esc(noteSearch)}" placeholder="Search sticky notes or tags…" aria-label="Search sticky notes" oninput="setNoteSearch(value)">
-        </div>
-        <div class="notes-filter-tabs" role="tablist" aria-label="Filter sticky notes">
-          <button type="button" class="med-filter-btn ${noteFilter === 'all' ? 'is-on' : ''}" onclick="setNoteFilter('all')" aria-selected="${noteFilter === 'all'}">All</button>
-          <button type="button" class="med-filter-btn ${noteFilter === 'pinned' ? 'is-on' : ''}" onclick="setNoteFilter('pinned')" aria-selected="${noteFilter === 'pinned'}">Pinned</button>
-          ${tags
-            .slice(0, 6)
-            .map((t) => {
-              const key = `tag:${t}`;
-              const on = noteFilter.toLowerCase() === key.toLowerCase();
-              return `<button type="button" class="med-filter-btn ${on ? 'is-on' : ''}" onclick="setNoteFilter('${esc(key)}')" aria-selected="${on}">${esc(t)}</button>`;
-            })
-            .join('')}
-        </div>
-        <select class="notes-sort-select" aria-label="Sort sticky notes" onchange="setNoteSort(value)">
-          <option value="newest" ${noteSort === 'newest' ? 'selected' : ''}>Newest first</option>
-          <option value="oldest" ${noteSort === 'oldest' ? 'selected' : ''}>Oldest first</option>
-          <option value="alpha" ${noteSort === 'alpha' ? 'selected' : ''}>Title A–Z</option>
-        </select>
-      </div>
-
+    <section class="sticky-desk-section" aria-label="Sticky notes">
+      <div class="notes-group-head"><h3>Sticky notes</h3></div>
       <div id="notesShelfRegion">${renderNotesShelfHtml()}</div>
-    </div>
+    </section>
   </div>`;
 }
 
@@ -5516,7 +5563,8 @@ function quickSaveNote(formEl) {
     value: 0,
     rate: 20,
   });
-  toast('Sticky note saved');
+  stickyCaptureOpen = false;
+  toast('Sticky note pinned');
   commit();
 }
 
@@ -5530,10 +5578,14 @@ function setNoteSearch(q = '', syncInput = false) {
   if (syncInput && $('noteSearchInput')) {
     $('noteSearchInput').value = noteSearch;
   }
+  const shelfRegion = $('nbShelfRegion');
+  if (shelfRegion) {
+    shelfRegion.innerHTML = renderNotebookShelfRegionHtml();
+  }
   const region = $('notesShelfRegion');
   if (region) {
     region.innerHTML = renderNotesShelfHtml();
-  } else {
+  } else if (!shelfRegion) {
     render();
   }
 }
@@ -7639,6 +7691,7 @@ Object.assign(window, {
   showNotebookCover,
   openNotebookFromToday,
   scrollTodayNotebookShelf,
+  toggleStickyCapture,
   closeNotebook,
   flipNotebookPage,
   goNotebookPage,

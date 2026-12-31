@@ -1034,4 +1034,7 @@ test('Pointer-driven 3D notebook page turn computes smooth sheet rotation, inten
   assert.ok(commitMatch && commitMatch[0].includes('if (isNewPage)') && commitMatch[0].includes('db.items.push'));
   const animMatch = mainJs.match(/function animateNbTurnSession\([\s\S]*?\n\}/);
   assert.ok(animMatch && animMatch[0].includes('safetyTimer') && animMatch[0].includes('clearTimers'));
+  assert.ok(animMatch && animMatch[0].includes('isCoverClose') && animMatch[0].includes('commitNbTurnToCover'));
+  assert.ok(mainJs.includes('mountLiveNbCoverCloseStage'));
+  assert.ok(mainJs.includes('const canPrevPage = !isCover;'));
 });

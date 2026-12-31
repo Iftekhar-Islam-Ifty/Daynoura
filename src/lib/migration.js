@@ -2,6 +2,7 @@
 // Safe to run in both browser and Node.js test environments.
 
 import { ALLOWED_ITEM_KINDS, clampText, safeDate, safeId, safeTime, validatePlannerData } from './security.js';
+import { mergeItemsWithTrashPrecedence } from './trash.js';
 
 export const LEGACY_STORAGE_KEY = 'GlowPlanner.v2';
 
@@ -213,6 +214,11 @@ export function buildSupabaseRecordsFromState(state, nowIso = new Date().toISOSt
     const cid = safeId(item.id);
     const d = deterministicDate(item.date);
     const time = safeTime(item.time) ? item.time || '' : '';
+    const deletedAt = typeof item.deletedAt === 'string' && item.deletedAt.trim() ? item.deletedAt.trim() : null;
+    const itemUpdatedAt =
+      typeof item.updatedAt === 'string' && item.updatedAt.trim() && Number.isFinite(Date.parse(item.updatedAt))
+        ? item.updatedAt.trim()
+        : nowIso;
 
     if (item.kind === 'Tasks') {
       tasks.push({
@@ -223,7 +229,8 @@ export function buildSupabaseRecordsFromState(state, nowIso = new Date().toISOSt
         tag: clampText(item.tag || '', 120),
         checked: Boolean(item.checked),
         note: clampText(item.note || '', 5000),
-        updated_at: nowIso,
+        deleted_at: deletedAt,
+        updated_at: itemUpdatedAt,
       });
     } else if (item.kind === 'Goals') {
       goals.push({
@@ -235,7 +242,8 @@ export function buildSupabaseRecordsFromState(state, nowIso = new Date().toISOSt
         value: Math.max(0, Number(item.value) || 0),
         unit: clampText(item.unit || '', 40),
         note: clampText(item.note || '', 5000),
-        updated_at: nowIso,
+        deleted_at: deletedAt,
+        updated_at: itemUpdatedAt,
       });
     } else if (item.kind === 'Dreams') {
       dreams.push({
@@ -245,7 +253,8 @@ export function buildSupabaseRecordsFromState(state, nowIso = new Date().toISOSt
         tag: clampText(item.tag || '', 120),
         checked: Boolean(item.checked),
         note: clampText(item.note || '', 5000),
-        updated_at: nowIso,
+        deleted_at: deletedAt,
+        updated_at: itemUpdatedAt,
       });
     } else if (item.kind === 'Library') {
       libraryBooks.push({
@@ -257,7 +266,8 @@ export function buildSupabaseRecordsFromState(state, nowIso = new Date().toISOSt
         pages_read: Math.max(0, Math.round(Number(item.value) || 0)),
         pages_per_day: Math.max(1, Math.round(Number(item.rate) || 20)),
         notes: clampText(item.note || '', 10000),
-        updated_at: nowIso,
+        deleted_at: deletedAt,
+        updated_at: itemUpdatedAt,
       });
     } else {
       plannerItems.push({
@@ -272,7 +282,8 @@ export function buildSupabaseRecordsFromState(state, nowIso = new Date().toISOSt
         value: Math.max(0, Number(item.value) || 0),
         checked: Boolean(item.checked),
         note: clampText(item.note || '', 10000),
-        updated_at: nowIso,
+        deleted_at: deletedAt,
+        updated_at: itemUpdatedAt,
       });
     }
   }
@@ -382,6 +393,11 @@ export function buildStateFromSupabaseRows(bundle, fallbackState = createDefault
     }
   }
 
+  const stampMeta = (row) => ({
+    ...(row.deleted_at ? { deletedAt: String(row.deleted_at) } : {}),
+    ...(row.updated_at ? { updatedAt: String(row.updated_at) } : {}),
+  });
+
   const items = [];
   for (const t of bundle.tasks || []) {
     items.push({
@@ -397,6 +413,7 @@ export function buildStateFromSupabaseRows(bundle, fallbackState = createDefault
       value: 0,
       unit: '',
       rate: 20,
+      ...stampMeta(t),
     });
   }
   for (const g of bundle.goals || []) {
@@ -413,6 +430,7 @@ export function buildStateFromSupabaseRows(bundle, fallbackState = createDefault
       value: Number(g.value) || 0,
       unit: g.unit || '',
       rate: 20,
+      ...stampMeta(g),
     });
   }
   for (const dr of bundle.dreams || []) {
@@ -429,6 +447,7 @@ export function buildStateFromSupabaseRows(bundle, fallbackState = createDefault
       value: 0,
       unit: '',
       rate: 20,
+      ...stampMeta(dr),
     });
   }
   for (const b of bundle.libraryBooks || []) {
@@ -445,6 +464,7 @@ export function buildStateFromSupabaseRows(bundle, fallbackState = createDefault
       value: b.pages_read || 0,
       unit: '',
       rate: b.pages_per_day || 20,
+      ...stampMeta(b),
     });
   }
   for (const p of bundle.plannerItems || []) {
@@ -461,9 +481,10 @@ export function buildStateFromSupabaseRows(bundle, fallbackState = createDefault
       value: Number(p.value) || 0,
       unit: p.unit || '',
       rate: 20,
+      ...stampMeta(p),
     });
   }
-  base.items = items;
+  base.items = mergeItemsWithTrashPrecedence(fallbackState?.items || [], items);
 
   for (const r of bundle.weeklyReviews || []) {
     base.reviews[r.week_start] = {

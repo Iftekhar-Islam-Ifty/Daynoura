@@ -100,6 +100,18 @@ import {
   refreshPendingCount,
 } from './lib/sync.js';
 import {
+  TRASH_RETENTION_DAYS,
+  buildTrashCountSummary,
+  classifyTrashCategory,
+  collectNotebookBatchIds,
+  getDaysRemaining,
+  isActiveItem,
+  isDeletedItem,
+  purgeExpiredTrash,
+  restoreItemsList,
+  softDeleteItemsList,
+} from './lib/trash.js';
+import {
   deleteAccountAndData,
   exportAccountData,
   fetchOwnProfile,
@@ -216,7 +228,7 @@ const groups = {
   Growth: ['Habits', 'Goals', 'Weekly review', 'Orchard'],
   Wellness: ['Medicine', 'Self care', 'Workouts', 'Sleep'],
   'Notes & Books': ['Journal', 'Notes', 'Library'],
-  Settings: ['Customize', 'Account', 'Backup'],
+  Settings: ['Customize', 'Trash', 'Account', 'Backup'],
 };
 
 const PUBLIC_VIEWS = new Set(['Landing', 'Login', 'Signup', 'VerifyEmail', 'ForgotPassword', 'ResetPassword', 'Setup']);
@@ -228,6 +240,8 @@ let view = 'Landing';
 let day = null;
 let failed = false;
 let noticeTimer = null;
+let undoActionFn = null;
+let trashFilter = 'all';
 let frame = null;
 let artObserver = null;
 let breathEnd = 0;
@@ -256,7 +270,12 @@ let noteDraftTint = 'default';
 let stickyQuickTint = 'default';
 let stickyCaptureOpen = false;
 let activeNotebookId = '';
+let notebookReturnView = 'Notes';
 let activeNotebookPageIndex = 0;
+
+function isNotebookReaderView(v = view) {
+  return v === 'Notes' || v === 'Notebook' || v === 'Library';
+}
 let notebookViewMode = 'page'; // 'cover' | 'page'
 let notebookFlipDir = '';
 let nbTurningSnapshot = null;
@@ -394,12 +413,45 @@ function warn(msg) {
 function toast(s) {
   const el = $('toast');
   if (!el) return;
+  undoActionFn = null;
+  el.classList.remove('has-undo');
   el.textContent = s;
   el.hidden = false;
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => {
     el.hidden = true;
   }, 2600);
+}
+
+function showUndoToast(message, onUndo, durationMs = 6000) {
+  const el = $('toast');
+  if (!el) return;
+  undoActionFn = typeof onUndo === 'function' ? onUndo : null;
+  el.classList.toggle('has-undo', Boolean(undoActionFn));
+  el.innerHTML = `<span class="toast-msg">${esc(message)}</span>${
+    undoActionFn
+      ? `<button type="button" class="toast-undo-btn" onclick="triggerToastUndo()">Undo</button>`
+      : ''
+  }`;
+  el.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => {
+    el.hidden = true;
+    el.classList.remove('has-undo');
+    undoActionFn = null;
+  }, durationMs);
+}
+
+function triggerToastUndo() {
+  const fn = undoActionFn;
+  undoActionFn = null;
+  clearTimeout(noticeTimer);
+  const el = $('toast');
+  if (el) {
+    el.hidden = true;
+    el.classList.remove('has-undo');
+  }
+  if (typeof fn === 'function') fn();
 }
 
 function save() {
@@ -580,9 +632,10 @@ const done = (h, d) =>
         ? Boolean(d.note && d.note.trim())
         : Boolean(d.done[h.id]);
 const num = (k) => hab(k).filter((h) => done(h, read(k))).length;
-const items = (kind) => db.items.filter((x) => x.kind === kind);
+const items = (kind) => db.items.filter((x) => x.kind === kind && isActiveItem(x));
 const onDate = (kind, k = date) => items(kind).filter((x) => x.date === k).sort((a, b) => a.time.localeCompare(b.time));
-const byId = (id) => db.items.find((x) => x.id === id);
+const anyById = (id) => db.items.find((x) => x.id === id);
+const byId = (id) => db.items.find((x) => x.id === id && isActiveItem(x));
 const tasks = (k) => onDate('Tasks', k);
 const complete = (a) => a.filter((x) => x.checked).length;
 const xp = (k) => 10 * (num(k) + complete(tasks(k)) + read(k).care.length) + 5 * (read(k).breaths || 0);
@@ -628,9 +681,10 @@ function go(v, k = date, preserveScroll = false) {
   closePop();
   closeDrawer();
   const prevView = view;
-  if (v !== 'Notes') {
+  if (v !== 'Notes' || prevView !== 'Notes' || activeNotebookId) {
     activeNotebookId = '';
     notebookSettingsOpen = false;
+    notebookReturnView = 'Notes';
   }
   // Protect planner views when signed out and not in explicit local guest mode
   if (!PUBLIC_VIEWS.has(v) && !isProtectedAccessAllowed()) {
@@ -975,7 +1029,11 @@ function render() {
   document.body.classList.toggle('public-mode', isPublic);
   document.body.classList.toggle('rail-collapsed', !isPublic && railCollapsed);
   document.body.classList.toggle('view-today', !isPublic && view === 'Today');
-  document.body.classList.toggle('reading-notebook', !isPublic && view === 'Notes' && Boolean(activeNotebookId && byId(activeNotebookId)));
+  const activeNbItem = activeNotebookId ? byId(activeNotebookId) : null;
+  document.body.classList.toggle(
+    'reading-notebook',
+    !isPublic && isNotebookReaderView(view) && Boolean(activeNbItem && isNotebookCoverItem(activeNbItem))
+  );
 
   if (isPublic) {
     $('side').innerHTML = '';
@@ -1019,7 +1077,8 @@ function render() {
   const syncClass = syncStatusClass(syncText);
 
   const isNotebookSection = view === 'Notes' || view === 'Notebook';
-  const topTitle = view === 'Today' && date !== today() ? 'Day view' : isNotebookSection ? 'Notebook' : view;
+  const isTrashView = view === 'Trash';
+  const topTitle = view === 'Today' && date !== today() ? 'Day view' : isNotebookSection ? 'Notebook' : isTrashView ? 'Recently Deleted' : view;
 
   $('topbar').innerHTML = `
     <div class="flex" style="flex-wrap:nowrap">
@@ -1027,7 +1086,7 @@ function render() {
       <h2>${esc(topTitle)}</h2>
     </div>
     ${
-      isNotebookSection
+      isNotebookSection || isTrashView
         ? ''
         : `<div class="date-nav">
             <button type="button" onclick="shift(-1)" aria-label="Previous day">${navIcon('ChevronLeft', 16)}</button>
@@ -1063,7 +1122,7 @@ function render() {
   if ($('art')) startArt();
   if ($('arc')) sleepControl();
   if (view === 'Account') bindAccountHandlers();
-  if (view === 'Notes' && activeNotebookId) bindNotebookReaderInteractions();
+  if (isNotebookReaderView(view) && activeNotebookId && $('nbReaderWrap')) bindNotebookReaderInteractions();
   bindDateSwipeHandlers();
   tick();
 }
@@ -1426,6 +1485,7 @@ async function enterGuestMode() {
   else if (cached?.data && validatePlannerData(cached.data)) db = cached.data;
   else db = createDefaultPlannerState();
   applyDefaultCocoaLightIfUnset(db, hasBrowserThemeChosen());
+  runTrashAutoPurge(false);
   view = db.launch ? 'Index' : 'Today';
   render();
 }
@@ -1502,6 +1562,7 @@ async function handleAuthenticatedSession(session) {
     return;
   }
 
+  runTrashAutoPurge(true);
   view = db.launch ? 'Index' : 'Today';
   render();
 
@@ -1969,22 +2030,42 @@ async function removeItem(rawId) {
   const isCover = isNotebookCoverItem(target);
   const childPages = isCover ? getNotebookPages(id) : [];
   const msg = isCover
-    ? `Delete "${target.name || 'this notebook'}" and all ${childPages.length} ${childPages.length === 1 ? 'page' : 'pages'} inside it?`
-    : 'Delete this entry from your planner?';
-  const ok = await askConfirm(isCover ? 'Delete notebook' : 'Delete entry', msg, 'Delete', true);
+    ? `Move "${target.name || 'this notebook'}" and its ${childPages.length} ${childPages.length === 1 ? 'page' : 'pages'} to Recently Deleted? You can restore them for ${TRASH_RETENTION_DAYS} days.`
+    : `Move this entry to Recently Deleted? You can restore it for ${TRASH_RETENTION_DAYS} days.`;
+  const ok = await askConfirm(isCover ? 'Delete notebook' : 'Delete entry', msg, 'Move to Trash', true);
   if (!ok) return;
-  const removedIds = new Set([id, ...childPages.map((p) => p.id)]);
-  db.items = db.items.filter((x) => !removedIds.has(x.id));
+  const removedIds = [id, ...childPages.map((p) => p.id)];
+  const nowIso = new Date().toISOString();
+  const batchId = isCover ? uid() : '';
+  const updated = softDeleteItemsList(db.items, removedIds, nowIso, batchId);
+  db.items = updated.items;
   if (activeNotebookId === id) {
+    resetNbTurnState();
+    teardownNbKeyboardWatch();
     activeNotebookId = '';
+    nbOverlayJustOpened = false;
     notebookSettingsOpen = false;
-  }
-  commit();
-  if (currentUser) {
-    for (const delId of removedIds) {
-      deleteRemoteItemByClientId(target.kind, delId, currentUser.id).catch(() => {});
+    notebookIndexOpen = false;
+    notebookMenuOpen = false;
+    notebookReturnView = 'Notes';
+    if (typeof window !== 'undefined' && window.history?.state?.notebookId && window.history?.replaceState) {
+      try {
+        window.history.replaceState({ daynouraView: view, date }, '');
+      } catch {
+        // Ignore history errors in restricted contexts
+      }
     }
   }
+  closePop();
+  commit();
+  showUndoToast(
+    isCover ? `Notebook moved to Recently Deleted` : 'Moved to Recently Deleted',
+    () => {
+      db.items = restoreItemsList(db.items, removedIds, new Date().toISOString()).items;
+      commit();
+      toast(isCover ? 'Notebook restored' : 'Entry restored');
+    }
+  );
 }
 
 function toggle(rawId) {
@@ -1995,7 +2076,7 @@ function toggle(rawId) {
     const removing = day.care.includes(id);
     day.care = removing ? day.care.filter((i) => i !== id) : [...day.care, id];
     if (removing && currentUser) {
-      deleteRemoteSelfCareLog(id, date, currentUser.id).catch(() => {});
+      deleteRemoteSelfCareLog(id, date, currentUser.id, currentScope()).catch(() => {});
     }
   } else {
     x.checked = !x.checked;
@@ -2923,7 +3004,7 @@ function toggleMedicine(rawId) {
     }, 1700);
     toast(`+10 XP · ${x.name} taken!`);
   } else if (currentUser) {
-    deleteRemoteSelfCareLog(id, date, currentUser.id).catch(() => {});
+    deleteRemoteSelfCareLog(id, date, currentUser.id, currentScope()).catch(() => {});
   }
   commit();
 }
@@ -3841,8 +3922,13 @@ function openNotebook(rawId, targetPageIndex = null, originEl = null) {
     notebookFlipDir = 'cover-lift';
   }
 
-  if (view !== 'Notes') view = 'Notes';
-  pushBackState({ daynouraView: 'Notes', date, notebookId: id });
+  if (view === 'Library') {
+    notebookReturnView = 'Library';
+  } else {
+    notebookReturnView = 'Notes';
+    if (view !== 'Notes') view = 'Notes';
+  }
+  pushBackState({ daynouraView: notebookReturnView, date, notebookId: id });
   render();
 }
 
@@ -3913,10 +3999,15 @@ function showNotebookCover() {
 }
 
 function openNotebookFromToday(rawId, originEl = null) {
-  const rect = captureOriginRect(originEl);
+  notebookReturnView = 'Notes';
   view = 'Notes';
   openNotebook(rawId, null, originEl);
-  if (rect && !nbLiftOriginRect) nbLiftOriginRect = rect;
+}
+
+function openNotebookFromLibrary(rawId, originEl = null) {
+  notebookReturnView = 'Library';
+  view = 'Library';
+  openNotebook(rawId, null, originEl);
 }
 
 function playNotebookReturnToShelf(ghostData) {
@@ -3990,7 +4081,8 @@ function closeNotebook() {
 
   activeNotebookId = '';
   nbOverlayJustOpened = false;
-  view = 'Notes';
+  view = notebookReturnView === 'Library' ? 'Library' : 'Notes';
+  notebookReturnView = 'Notes';
   notebookViewMode = 'page';
   notebookSettingsOpen = false;
   notebookIndexOpen = false;
@@ -4000,6 +4092,13 @@ function closeNotebook() {
   nbTurningSnapshot = null;
   nbClosingCoverSnapshot = null;
   nbClosingToShelf = ghostData;
+  if (typeof window !== 'undefined' && window.history?.state?.notebookId && window.history?.replaceState) {
+    try {
+      window.history.replaceState({ daynouraView: view, date }, '');
+    } catch {
+      // Ignore history errors in restricted contexts
+    }
+  }
   render();
   if (nbClosingToShelf) {
     const pending = nbClosingToShelf;
@@ -4654,17 +4753,77 @@ async function deleteCurrentNotebookPage() {
   const target = pagesList[activeNotebookPageIndex];
   if (!target) return;
   if (pagesList.length <= 1) {
-    const ok = await askConfirm('Clear page', 'Clear everything on this page?', 'Clear', true);
+    const hasContent = Boolean(String(target.name || '').trim() || String(target.note || '').trim());
+    const ok = await askConfirm(
+      'Clear page',
+      hasContent
+        ? `Clear Page 1? A copy will be kept in Recently Deleted for ${TRASH_RETENTION_DAYS} days.`
+        : 'Clear everything on this page?',
+      'Clear',
+      true
+    );
     if (!ok) return;
+    const prevSnapshot = {
+      name: target.name || '',
+      note: target.note || '',
+      checked: Boolean(target.checked),
+      date: target.date,
+    };
+    const nowIso = new Date().toISOString();
+    let snapshotId = '';
+    if (hasContent) {
+      snapshotId = uid();
+      db.items.push({
+        id: snapshotId,
+        kind: 'Notebook',
+        name: String(target.name || 'Cleared Page 1').slice(0, 160),
+        date: safeDate(target.date) ? target.date : today(),
+        time: '',
+        checked: Boolean(target.checked),
+        note: String(target.note || '').slice(0, 10000),
+        tag: '',
+        unit: encodeNotebookPageUnit(nb.id),
+        target: 100,
+        value: 1,
+        rate: 20,
+        deletedAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
     target.name = '';
     target.note = '';
     target.checked = false;
+    target.updatedAt = nowIso;
     commit();
+    if (hasContent) {
+      showUndoToast('Page 1 cleared · Copy saved', () => {
+        const cur = byId(target.id);
+        if (cur) {
+          cur.name = prevSnapshot.name;
+          cur.note = prevSnapshot.note;
+          cur.checked = prevSnapshot.checked;
+          cur.updatedAt = new Date().toISOString();
+        }
+        if (snapshotId) {
+          db.items = db.items.filter((x) => x.id !== snapshotId);
+          if (currentUser) deleteRemoteItemByClientId('Notebook', snapshotId, currentUser.id, currentScope()).catch(() => {});
+        }
+        commit();
+        toast('Page 1 restored');
+      });
+    }
     return;
   }
-  const ok = await askConfirm('Delete page', `Delete Page ${activeNotebookPageIndex + 1} from "${nb.name}"?`, 'Delete', true);
+  const pageNumDeleted = activeNotebookPageIndex + 1;
+  const ok = await askConfirm(
+    'Delete page',
+    `Move Page ${pageNumDeleted} from "${nb.name}" to Recently Deleted? You can restore it for ${TRASH_RETENTION_DAYS} days.`,
+    'Move to Trash',
+    true
+  );
   if (!ok) return;
-  db.items = db.items.filter((x) => x.id !== target.id);
+  const nowIso = new Date().toISOString();
+  db.items = softDeleteItemsList(db.items, [target.id], nowIso).items;
   const remaining = getNotebookPages(nb.id);
   remaining.forEach((p, idx) => {
     p.value = idx + 1;
@@ -4672,9 +4831,20 @@ async function deleteCurrentNotebookPage() {
   activeNotebookPageIndex = Math.max(0, Math.min(remaining.length - 1, activeNotebookPageIndex));
   nb.value = activeNotebookPageIndex + 1;
   commit();
-  if (currentUser) {
-    deleteRemoteItemByClientId('Notebook', target.id, currentUser.id).catch(() => {});
-  }
+  showUndoToast(`Page ${pageNumDeleted} moved to Recently Deleted`, () => {
+    db.items = restoreItemsList(db.items, [target.id], new Date().toISOString()).items;
+    const restoredPages = getNotebookPages(nb.id);
+    restoredPages.forEach((p, idx) => {
+      p.value = idx + 1;
+    });
+    const restoredIdx = restoredPages.findIndex((p) => p.id === target.id);
+    if (restoredIdx >= 0 && activeNotebookId === nb.id) {
+      activeNotebookPageIndex = restoredIdx;
+      nb.value = restoredIdx + 1;
+    }
+    commit();
+    toast('Page restored');
+  });
 }
 
 function toggleNotebookPageBookmark() {
@@ -4994,8 +5164,8 @@ function moveStickyToNotebook(rawStickyId) {
       rate: 20,
     });
     if (removeOriginal) {
-      db.items = db.items.filter((x) => x.id !== sticky.id);
-      if (currentUser) deleteRemoteItemByClientId('Notebook', sticky.id, currentUser.id).catch(() => {});
+      const nowIso = new Date().toISOString();
+      db.items = softDeleteItemsList(db.items, [sticky.id], nowIso).items;
     }
     closePop();
     save();
@@ -5153,7 +5323,12 @@ function renderShelfBookButton(nb, idx = 0, mode = 'page') {
   const hasBookmark = getNotebookRibbonIndex(pagesList) >= 0;
   const pinned = Boolean(nb.checked);
   const { leanDeg, heightBoost } = computeShelfBookTilt(idx, nb.id || nb.name);
-  const clickFn = mode === 'today' ? `openNotebookFromToday('${id}', this)` : `openNotebook('${id}', null, this)`;
+  const clickFn =
+    mode === 'today'
+      ? `openNotebookFromToday('${id}', this)`
+      : mode === 'library'
+        ? `openNotebookFromLibrary('${id}', this)`
+        : `openNotebook('${id}', null, this)`;
   const subj = String(nb.tag || '').trim();
   const baseH = mode === 'today' ? 124 : 148;
   const bookH = baseH + Math.min(mode === 'today' ? 10 : 14, heightBoost);
@@ -5217,7 +5392,7 @@ function renderNotebookBookshelf({ covers = [], stickyNotes = [], mode = 'page',
   return `<div class="nb-shelf-cabinet${isToday ? ' is-today' : ''}${anchoredSlips.length ? ' has-slips' : ''}">
     <div class="nb-shelf-bay">
       <div class="nb-shelf-track-wrap${scrollable ? ' is-scrollable' : ''}">
-        <div class="nb-shelf-track${isToday ? ' nb-today-shelf' : ''}" role="region" aria-label="Notebook bookshelf">
+        <div class="nb-shelf-track${isToday ? ' nb-today-shelf' : mode === 'library' ? ' nb-library-shelf' : ''}" role="region" aria-label="Notebook bookshelf">
           ${booksHtml}
         </div>
       </div>
@@ -5696,6 +5871,8 @@ function bindNotebookReaderInteractions() {
         liftingCover.style.opacity = '';
         cleanupOverlays();
       }, 760);
+    } else {
+      cleanupOverlays();
     }
   } else if (liftingCover) {
     nbLiftOriginRect = null;
@@ -6200,7 +6377,7 @@ function bindNotebookReaderInteractions() {
 if (!window.__nbKeyBound) {
   window.__nbKeyBound = true;
   document.addEventListener('keydown', (e) => {
-    if (!activeNotebookId || view !== 'Notes') return;
+    if (!activeNotebookId || !isNotebookReaderView(view)) return;
     if ($('modal')?.open) return;
     if (e.key === 'Escape') {
       if (notebookMenuOpen || notebookIndexOpen || notebookSettingsOpen) {
@@ -6226,8 +6403,8 @@ if (!window.__nbKeyBound) {
 
 let nbShelfScrollRaf = 0;
 
-function scrollTodayNotebookShelf(dir) {
-  const track = document.querySelector('.nb-today-shelf');
+function scrollTodayNotebookShelf(dir, selector = '.nb-today-shelf') {
+  const track = document.querySelector(selector);
   if (!track) return;
   const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
   if (maxScroll <= 0) return;
@@ -6299,6 +6476,35 @@ function notesCard() {
     <div class="notes-today-foot">
       ${btn('＋ Sticky note', 'openNoteEditor()', 'mini')}
       ${link('Open shelf', 'Notes')}
+    </div>
+  </article>`;
+}
+
+function libraryNotebookSection() {
+  const covers = getNotebookCovers();
+  const stickyAll = getNoteItems();
+  const previewSticky = sortNotesList(stickyAll, 'newest')
+    .sort((a, b) => Number(Boolean(b.checked)) - Number(Boolean(a.checked)))
+    .slice(0, 3);
+
+  return `<article class="notes-today-card library-notebook-card">
+    <div class="notes-today-head">
+      <h3>Notebooks</h3>
+      <div class="med-card-actions">
+        ${
+          covers.length > 3
+            ? `<button type="button" class="mini nb-shelf-arrow" onclick="scrollTodayNotebookShelf(-1, '.nb-library-shelf')" title="Scroll notebooks left" aria-label="Scroll notebooks left">${navIcon('ChevronLeft', 14)}</button>
+               <button type="button" class="mini nb-shelf-arrow" onclick="scrollTodayNotebookShelf(1, '.nb-library-shelf')" title="Scroll notebooks right" aria-label="Scroll notebooks right">${navIcon('ChevronRight', 14)}</button>`
+            : ''
+        }
+        ${btn('＋', 'openCreateNotebookModal()', 'mini', 'New notebook')}
+        ${btn('↗', "activeNotebookId='';go('Notes')", 'mini', 'Open Notebook page')}
+      </div>
+    </div>
+    ${renderNotebookBookshelf({ covers, stickyNotes: previewSticky, mode: 'library' })}
+    <div class="notes-today-foot">
+      ${btn('＋ Sticky note', 'openNoteEditor()', 'mini')}
+      ${link('Open Notebook page', 'Notes')}
     </div>
   </article>`;
 }
@@ -6586,9 +6792,10 @@ function printNoteSheet() {
 
 function openNoteEditor(rawId = '') {
   const id = rawId ? safeId(rawId) : '';
-  const existing = id ? byId(id) : null;
+  const rawExisting = id ? byId(id) : null;
+  const existing = rawExisting && isStickyNoteItem(rawExisting) ? rawExisting : null;
   const x =
-    existing && existing.kind === 'Notebook'
+    existing
       ? existing
       : {
           name: '',
@@ -6989,7 +7196,7 @@ function calendar(k) {
 
 function schedule(k) {
   return db.items
-    .filter((x) => ['Tasks', 'Events', 'Important dates', 'Workouts'].includes(x.kind) && x.date === k)
+    .filter((x) => isActiveItem(x) && ['Tasks', 'Events', 'Important dates', 'Workouts'].includes(x.kind) && x.date === k)
     .sort((a, b) => a.time.localeCompare(b.time));
 }
 
@@ -7378,6 +7585,291 @@ function cycleLight() {
   commit();
 }
 
+function runTrashAutoPurge(shouldSave = true) {
+  const { kept, purged } = purgeExpiredTrash(db.items || [], Date.now());
+  if (!purged.length) return 0;
+  db.items = kept;
+  if (currentUser) {
+    const scope = currentScope();
+    for (const item of purged) {
+      deleteRemoteItemByClientId(item.kind, item.id, currentUser.id, scope).catch(() => {});
+    }
+  }
+  if (shouldSave) save();
+  return purged.length;
+}
+
+function setTrashFilter(next) {
+  const allowed = ['all', 'notebooks', 'library', 'wellness', 'planner', 'habits'];
+  if (!allowed.includes(next)) return;
+  trashFilter = next;
+  render();
+}
+
+function describeTrashItem(item) {
+  if (isNotebookCoverItem(item)) {
+    const batchIds = collectNotebookBatchIds(db.items, item, (x) => (isNotebookPageItem(x) ? parseNotebookPageUnit(x.unit) : ''));
+    const pageCount = Math.max(0, batchIds.length - 1);
+    return {
+      title: item.name || 'Untitled notebook',
+      kindLabel: pageCount ? `Notebook · ${pageCount} ${pageCount === 1 ? 'page' : 'pages'}` : 'Notebook',
+      snippet: item.tag || '',
+    };
+  }
+  if (isNotebookPageItem(item)) {
+    const parentId = parseNotebookPageUnit(item.unit);
+    const parent = parentId ? anyById(parentId) : null;
+    const parentName = parent?.name || 'Notebook';
+    return {
+      title: item.name || 'Untitled page',
+      kindLabel: `Page in ${parentName}${parent && isDeletedItem(parent) ? ' (notebook in Trash)' : ''}`,
+      snippet: String(item.note || '').trim().slice(0, 110),
+    };
+  }
+  if (isStickyNoteItem(item)) {
+    return {
+      title: item.name || 'Sticky note',
+      kindLabel: 'Sticky note',
+      snippet: String(item.note || '').trim().slice(0, 110),
+    };
+  }
+  if (isMedicineItem(item)) {
+    return {
+      title: item.name || 'Medicine',
+      kindLabel: `Medicine · ${getMedCategory(medCategoryKey(item)).shortLabel}`,
+      snippet: String(item.note || '').trim().slice(0, 110),
+    };
+  }
+  if (item.kind === 'Library') {
+    return {
+      title: item.name || 'Untitled book',
+      kindLabel: `Library book${item.tag ? ` · ${item.tag}` : ''}`,
+      snippet: `${Number(item.value) || 0} / ${Number(item.target) || 0} pages`,
+    };
+  }
+  return {
+    title: item.name || item.kind || 'Entry',
+    kindLabel: item.kind || 'Entry',
+    snippet: String(item.note || item.tag || '').trim().slice(0, 110),
+  };
+}
+
+async function restoreTrashItem(rawId) {
+  const id = safeId(rawId);
+  const item = id ? anyById(id) : null;
+  if (!item || !isDeletedItem(item)) return;
+
+  let idsToRestore = [id];
+  let toastMsg = 'Restored';
+
+  if (isNotebookCoverItem(item)) {
+    idsToRestore = collectNotebookBatchIds(db.items, item, (x) => (isNotebookPageItem(x) ? parseNotebookPageUnit(x.unit) : ''));
+    const pageCount = Math.max(0, idsToRestore.length - 1);
+    toastMsg = pageCount
+      ? `Restored "${item.name || 'Notebook'}" and ${pageCount} ${pageCount === 1 ? 'page' : 'pages'}`
+      : `Restored "${item.name || 'Notebook'}"`;
+  } else if (isNotebookPageItem(item)) {
+    const parentId = parseNotebookPageUnit(item.unit);
+    const parent = parentId ? anyById(parentId) : null;
+    if (parent && isDeletedItem(parent)) {
+      const withParent = await askConfirm(
+        'Restore notebook too?',
+        `This page belongs to "${parent.name || 'a deleted notebook'}". Restore the notebook and this page together?`,
+        'Restore together'
+      );
+      if (!withParent) return;
+      idsToRestore = [parent.id, item.id];
+      toastMsg = `Restored "${parent.name || 'Notebook'}" and page`;
+    } else {
+      toastMsg = 'Page restored to notebook';
+    }
+  } else {
+    toastMsg = `Restored "${item.name || item.kind || 'entry'}"`;
+  }
+
+  db.items = restoreItemsList(db.items, idsToRestore, new Date().toISOString()).items;
+
+  // Renumber active pages on any restored notebook parent cleanly
+  if (isNotebookPageItem(item)) {
+    const parentId = parseNotebookPageUnit(item.unit);
+    if (parentId) {
+      getNotebookPages(parentId).forEach((p, idx) => {
+        p.value = idx + 1;
+      });
+    }
+  }
+
+  commit();
+  toast(toastMsg);
+}
+
+function restoreArchivedHabit(rawId) {
+  const id = safeId(rawId);
+  const h = (db.habits || []).find((x) => x.id === id);
+  if (!h || !h.end) return;
+  delete h.end;
+  commit();
+  toast(`Restored habit "${h.name}"`);
+}
+
+async function permanentlyDeleteTrashItem(rawId) {
+  const id = safeId(rawId);
+  const item = id ? anyById(id) : null;
+  if (!item || !isDeletedItem(item)) return;
+
+  const isCover = isNotebookCoverItem(item);
+  const idsToDelete = isCover
+    ? collectNotebookBatchIds(db.items, item, (x) => (isNotebookPageItem(x) ? parseNotebookPageUnit(x.unit) : ''))
+    : [id];
+  const label = item.name || item.kind || 'this item';
+  const ok = await askConfirm(
+    'Delete forever?',
+    idsToDelete.length > 1
+      ? `Permanently delete "${label}" and ${idsToDelete.length - 1} ${idsToDelete.length - 1 === 1 ? 'page' : 'pages'} inside it? This cannot be undone.`
+      : `Permanently delete "${label}"? This cannot be undone.`,
+    'Delete forever',
+    true
+  );
+  if (!ok) return;
+
+  const delSet = new Set(idsToDelete);
+  const targets = db.items.filter((x) => delSet.has(x.id));
+  db.items = db.items.filter((x) => !delSet.has(x.id));
+  commit();
+  if (currentUser) {
+    const scope = currentScope();
+    for (const t of targets) {
+      deleteRemoteItemByClientId(t.kind, t.id, currentUser.id, scope).catch(() => {});
+    }
+  }
+  toast('Deleted permanently');
+}
+
+async function emptyTrash() {
+  const deleted = (db.items || []).filter(isDeletedItem);
+  if (!deleted.length) return;
+  const ok = await askConfirm(
+    'Empty Recently Deleted?',
+    `Permanently delete all ${deleted.length} ${deleted.length === 1 ? 'item' : 'items'} in Recently Deleted? Archived habits are kept safe. This cannot be undone.`,
+    'Empty trash',
+    true
+  );
+  if (!ok) return;
+  db.items = db.items.filter(isActiveItem);
+  commit();
+  if (currentUser) {
+    const scope = currentScope();
+    for (const t of deleted) {
+      deleteRemoteItemByClientId(t.kind, t.id, currentUser.id, scope).catch(() => {});
+    }
+  }
+  toast('Recently Deleted emptied');
+}
+
+function formatTrashDate(iso) {
+  const ms = Date.parse(iso || '');
+  if (!Number.isFinite(ms)) return '';
+  return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function trashPage() {
+  runTrashAutoPurge(true);
+  const deletedAll = (db.items || [])
+    .filter(isDeletedItem)
+    .sort((a, b) => (Date.parse(b.deletedAt || '') || 0) - (Date.parse(a.deletedAt || '') || 0));
+  const archivedHabits = (db.habits || []).filter((h) => h && typeof h.end === 'string' && h.end.trim() !== '');
+
+  // Avoid showing child pages twice if their parent notebook cover is also in the same deleted batch
+  const deletedCoverIds = new Set(deletedAll.filter(isNotebookCoverItem).map((c) => c.id));
+  const groupedDeleted = deletedAll.filter((item) => {
+    if (isNotebookPageItem(item)) {
+      const parentId = parseNotebookPageUnit(item.unit);
+      if (parentId && deletedCoverIds.has(parentId)) {
+        const parent = anyById(parentId);
+        const batchIds = parent ? collectNotebookBatchIds(db.items, parent, (x) => (isNotebookPageItem(x) ? parseNotebookPageUnit(x.unit) : '')) : [];
+        if (batchIds.includes(item.id)) return false;
+      }
+    }
+    return true;
+  });
+
+  const counts = buildTrashCountSummary(groupedDeleted, db.habits || []);
+  const visibleDeleted = groupedDeleted.filter((item) => {
+    if (trashFilter === 'all') return true;
+    if (trashFilter === 'habits') return false;
+    return classifyTrashCategory(item) === trashFilter;
+  });
+
+  const tabs = [
+    ['all', 'All', counts.all],
+    ['notebooks', 'Notebooks & Notes', counts.notebooks],
+    ['library', 'Library', counts.library],
+    ['wellness', 'Wellness', counts.wellness],
+    ['planner', 'Planner', counts.planner],
+    ['habits', 'Archived Habits', counts.habits],
+  ];
+
+  const rowsHtml =
+    trashFilter === 'habits'
+      ? archivedHabits.length
+        ? archivedHabits
+            .map((h) => {
+              const hid = safeId(h.id);
+              return `<div class="trash-row">
+                <div class="trash-row-main">
+                  <strong class="trash-row-title">${esc(h.name)}</strong>
+                  <div class="trash-row-meta num">Archived habit · Ended ${esc(fmt(h.end, { month: 'short', day: 'numeric', year: 'numeric' }))} · Kept forever</div>
+                </div>
+                <div class="trash-row-actions">
+                  <button type="button" class="primary mini trash-action-btn" onclick="restoreArchivedHabit('${hid}')" aria-label="Restore habit ${esc(h.name)}">Restore</button>
+                </div>
+              </div>`;
+            })
+            .join('')
+        : `<div class="trash-empty"><p>No archived habits right now.</p><small class="dim">Archived habits keep all your past streak history and never expire.</small></div>`
+      : visibleDeleted.length
+        ? visibleDeleted
+            .map((item) => {
+              const iid = safeId(item.id);
+              const info = describeTrashItem(item);
+              const daysLeft = getDaysRemaining(item.deletedAt);
+              const deletedStr = formatTrashDate(item.deletedAt);
+              return `<div class="trash-row">
+                <div class="trash-row-main">
+                  <strong class="trash-row-title">${esc(info.title)}</strong>
+                  <div class="trash-row-meta num">${esc(info.kindLabel)}${deletedStr ? ` · Deleted ${esc(deletedStr)}` : ''} · ${daysLeft} ${daysLeft === 1 ? 'day' : 'days'} left</div>
+                  ${info.snippet ? `<div class="trash-row-snippet">${esc(info.snippet)}</div>` : ''}
+                </div>
+                <div class="trash-row-actions">
+                  <button type="button" class="primary mini trash-action-btn" onclick="restoreTrashItem('${iid}')" aria-label="Restore ${esc(info.title)}">Restore</button>
+                  <button type="button" class="mini trash-action-btn is-danger" onclick="permanentlyDeleteTrashItem('${iid}')" aria-label="Delete ${esc(info.title)} forever">Delete forever</button>
+                </div>
+              </div>`;
+            })
+            .join('')
+        : `<div class="trash-empty"><p>${trashFilter === 'all' ? 'Recently Deleted is empty.' : 'Nothing deleted in this section.'}</p><small class="dim">Items you delete stay here for ${TRASH_RETENTION_DAYS} days before automatic removal.</small></div>`;
+
+  return `<section class="trash-page" aria-label="Recently Deleted">
+    <div class="trash-head">
+      <p class="dim">Items stay recoverable for ${TRASH_RETENTION_DAYS} days. Archived habits keep their history and never expire.</p>
+      <div class="trash-head-actions">
+        <button type="button" class="mini trash-empty-btn" onclick="emptyTrash()" ${counts.all === 0 ? 'disabled' : ''}>Empty trash</button>
+      </div>
+    </div>
+
+    <div class="trash-tabs" role="tablist" aria-label="Filter Recently Deleted">
+      ${tabs
+        .map(
+          ([key, label, count]) =>
+            `<button type="button" role="tab" aria-selected="${trashFilter === key}" class="trash-tab ${trashFilter === key ? 'is-active' : ''}" onclick="setTrashFilter('${key}')">${esc(label)}${count ? ` <span class="num">${count}</span>` : ''}</button>`
+        )
+        .join('')}
+    </div>
+
+    <div class="trash-list">${rowsHtml}</div>
+  </section>`;
+}
+
 function pages() {
   const grid = (s) => `<div class="grid">${s}</div>`;
   const eventCard = () => card('Events', [...onDate('Events'), ...onDate('Important dates')], 'Events & reminders');
@@ -7421,7 +7913,7 @@ function pages() {
           seq(12)
             .map((i) => {
               const k = `${date.slice(0, 4)}-${pad(i + 1)}-01`;
-              const a = db.items.filter((x) => x.date.startsWith(k.slice(0, 7)) && ['Tasks', 'Events', 'Important dates'].includes(x.kind));
+              const a = db.items.filter((x) => isActiveItem(x) && x.date.startsWith(k.slice(0, 7)) && ['Tasks', 'Events', 'Important dates'].includes(x.kind));
               return `<article>${title(esc(fmt(k, { month: 'long' })), btn('↗', `go('Month','${k}')`))}${a.length} planned · ${complete(a)} done ${bar(pct(complete(a), a.length))}${a.slice(0, 3).map((x) => esc(x.name)).join(' · ')}</article>`;
             })
             .join('')
@@ -7445,8 +7937,16 @@ function pages() {
     case 'Notes':
     case 'Notebook':
       return notesPage();
-    case 'Library':
-      return `<div class="library-page">${shelf()}${journal()}</div>`;
+    case 'Library': {
+      if (activeNotebookId) {
+        const activeNb = byId(activeNotebookId);
+        if (activeNb && isNotebookCoverItem(activeNb)) {
+          return notebookReaderPage(activeNb);
+        }
+        activeNotebookId = '';
+      }
+      return `<div class="library-page">${shelf()}${libraryNotebookSection()}${journal()}</div>`;
+    }
     case 'Sleep':
       return `<div class="sleep-page">${sleep()}${breathe()}</div>`;
     case 'Orchard':
@@ -7457,10 +7957,12 @@ function pages() {
       return settings();
     case 'Account':
       return accountPage();
+    case 'Trash':
+      return trashPage();
     case 'Backup':
       return `<article>${title('Data & backup')}
-        <p class="dim">Download a backup copy anytime.</p>
-        <div class="flex">${btn('Download backup', 'backup()', 'primary')}${currentUser ? btn('Export account data', 'doAccountExport()') : ''}</div>
+        <p class="dim">Download a backup copy anytime. Deleted items stay in Recently Deleted for ${TRASH_RETENTION_DAYS} days before automatic removal.</p>
+        <div class="flex">${btn('Download backup', 'backup()', 'primary')}${btn('Open Recently Deleted', "go('Trash')")}${currentUser ? btn('Export account data', 'doAccountExport()') : ''}</div>
         <label>Restore from backup<input type="file" accept=".json" onchange="restore(files[0])"></label>
       </article>`;
     case 'Workouts':
@@ -7847,7 +8349,7 @@ function reminders() {
     }
   }
   const due = db.items.filter((x) => {
-    if (isMedicineItem(x)) return false;
+    if (!isActiveItem(x) || isMedicineItem(x)) return false;
     const t = Date.parse(`${x.date}T${x.time}`);
     return !x.checked && x.time && t > lastStamp && t <= stamp && t >= stamp - 3600000;
   });
@@ -7867,7 +8369,7 @@ setInterval(reminders, 10000);
 
 function searchAll(q = '') {
   const s = q.trim().toLowerCase();
-  const a = db.items.filter((x) => `${x.name} ${x.note} ${x.tag}`.toLowerCase().includes(s));
+  const a = db.items.filter((x) => isActiveItem(x) && `${x.name} ${x.note} ${x.tag}`.toLowerCase().includes(s));
   const j = Object.keys(db.days).filter((k) => {
     if (!safeDate(k)) return false;
     const x = read(k);
@@ -8529,6 +9031,7 @@ Object.assign(window, {
   handleNotebookCoverClick,
   showNotebookCover,
   openNotebookFromToday,
+  openNotebookFromLibrary,
   scrollTodayNotebookShelf,
   toggleStickyCapture,
   closeNotebook,
@@ -8564,6 +9067,12 @@ Object.assign(window, {
   openTerms,
   installPwaApp,
   openIosInstallGuide,
+  triggerToastUndo,
+  setTrashFilter,
+  restoreTrashItem,
+  restoreArchivedHabit,
+  permanentlyDeleteTrashItem,
+  emptyTrash,
   save,
   commit,
   render,
@@ -8607,18 +9116,24 @@ window.addEventListener('popstate', (e) => {
     }
     const target = e.state?.daynouraView;
     if (activeNotebookId && !safeId(e.state?.notebookId)) {
+      flushActiveNotebookPage(true);
+      resetNbTurnState();
       activeNotebookId = '';
+      nbOverlayJustOpened = false;
       teardownNbKeyboardWatch();
       notebookMenuOpen = false;
       notebookSettingsOpen = false;
       notebookIndexOpen = false;
-      view = 'Notes';
+      view = notebookReturnView === 'Library' ? 'Library' : 'Notes';
+      notebookReturnView = 'Notes';
       render();
       return;
     }
     if (target && !PUBLIC_VIEWS.has(target) && isProtectedAccessAllowed()) {
       view = target;
-      activeNotebookId = target === 'Notes' && safeId(e.state?.notebookId) ? safeId(e.state.notebookId) : '';
+      const histNbId = safeId(e.state?.notebookId);
+      activeNotebookId = isNotebookReaderView(target) && histNbId ? histNbId : '';
+      if (target === 'Library' && histNbId) notebookReturnView = 'Library';
       if (safeDate(e.state?.date)) date = e.state.date;
       render();
       return;

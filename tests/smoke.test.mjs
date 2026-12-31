@@ -15,6 +15,21 @@ import {
   validatePlannerData,
 } from '../src/lib/security.js';
 import {
+  DAY_MS,
+  TRASH_RETENTION_DAYS,
+  buildTrashCountSummary,
+  classifyTrashCategory,
+  collectNotebookBatchIds,
+  getDaysRemaining,
+  isActiveItem,
+  isDeletedItem,
+  isTrashExpired,
+  mergeItemsWithTrashPrecedence,
+  purgeExpiredTrash,
+  restoreItemsList,
+  softDeleteItemsList,
+} from '../src/lib/trash.js';
+import {
   DEFAULT_DARK_MODE,
   DEFAULT_THEME_INDEX,
   applyDefaultCocoaLightIfUnset,
@@ -1038,3 +1053,133 @@ test('Pointer-driven 3D notebook page turn computes smooth sheet rotation, inten
   assert.ok(mainJs.includes('mountLiveNbCoverCloseStage'));
   assert.ok(mainJs.includes('const canPrevPage = !isCover;'));
 });
+
+test('trash helpers: soft delete, restore, 30-day expiry, batching, and precedence', () => {
+  const nowMs = Date.parse('2026-12-31T12:00:00.000Z');
+  const nowIso = new Date(nowMs).toISOString();
+  const fiveDaysAgo = new Date(nowMs - 5 * DAY_MS).toISOString();
+  const thirtyOneDaysAgo = new Date(nowMs - 31 * DAY_MS).toISOString();
+
+  // Retention boundary math
+  assert.equal(getDaysRemaining(nowIso, nowMs), TRASH_RETENTION_DAYS);
+  assert.equal(getDaysRemaining(fiveDaysAgo, nowMs), 25);
+  assert.equal(getDaysRemaining(thirtyOneDaysAgo, nowMs), 0);
+  assert.equal(isTrashExpired(fiveDaysAgo, nowMs), false);
+  assert.equal(isTrashExpired(thirtyOneDaysAgo, nowMs), true);
+
+  // Soft delete & restore clear deletedAt and deletedBatchId cleanly
+  const sample = [
+    { id: 'nb1', kind: 'Notebook', name: 'Fieldbook', date: '2026-12-01', time: '', note: '', tag: '', unit: 'nb:cocoa:margin:18:ivory', target: 100, value: 1 },
+    { id: 'p1', kind: 'Notebook', name: 'Page 1', date: '2026-12-01', time: '', note: 'Hello', tag: '', unit: 'nbp:nb1', target: 100, value: 1 },
+    { id: 'bk1', kind: 'Library', name: 'Dune', date: '2026-12-01', time: '', note: '', tag: 'Herbert', unit: '', target: 400, value: 50, rate: 20 },
+    { id: 'med1', kind: 'Self care', name: 'Vitamin D', date: '2026-12-01', time: '08:00', note: '', tag: '', unit: 'med:capsule', target: 100, value: 0 },
+    { id: 't1', kind: 'Tasks', name: 'Old task', date: '2026-11-01', time: '', note: '', tag: '', unit: '', target: 100, value: 0, deletedAt: thirtyOneDaysAgo },
+  ];
+
+  const delRes = softDeleteItemsList(sample, ['nb1', 'p1'], fiveDaysAgo, 'batch_1');
+  assert.equal(delRes.changed, 2);
+  assert.equal(isDeletedItem(delRes.items[0]), true);
+  assert.equal(isActiveItem(delRes.items[0]), false);
+  assert.equal(delRes.items[0].deletedBatchId, 'batch_1');
+
+  // Batch matching by deletedBatchId
+  const batchIds = collectNotebookBatchIds(delRes.items, delRes.items[0], (x) => (String(x.unit || '').startsWith('nbp:') ? x.unit.slice(4) : ''));
+  assert.deepEqual(batchIds.sort(), ['nb1', 'p1']);
+
+  // Restore clears deletedAt + deletedBatchId
+  const restRes = restoreItemsList(delRes.items, batchIds, nowIso);
+  assert.equal(isActiveItem(restRes.items[0]), true);
+  assert.equal(restRes.items[0].deletedAt, undefined);
+  assert.equal(restRes.items[0].deletedBatchId, undefined);
+
+  // Auto-purge removes only >= 30d deleted items
+  const purged = purgeExpiredTrash(delRes.items, nowMs);
+  assert.deepEqual(purged.purged.map((x) => x.id), ['t1']);
+  assert.equal(purged.kept.length, 4);
+
+  // Category classification & archived habit summary
+  assert.equal(classifyTrashCategory(sample[0]), 'notebooks');
+  assert.equal(classifyTrashCategory(sample[2]), 'library');
+  assert.equal(classifyTrashCategory(sample[3]), 'wellness');
+  assert.equal(classifyTrashCategory(sample[4]), 'planner');
+  const summary = buildTrashCountSummary(delRes.items, [{ id: 'h1', name: 'Walk', end: '2026-12-15' }, { id: 'h2', name: 'Read' }]);
+  assert.equal(summary.all, 3);
+  assert.equal(summary.notebooks, 2);
+  assert.equal(summary.planner, 1);
+  assert.equal(summary.habits, 1);
+
+  // Cross-device precedence: newer restore beats older delete; newer delete beats older restore
+  const localNewerRestore = [{ id: 'x1', kind: 'Tasks', name: 'Call Sam', updatedAt: '2026-12-31T10:00:00.000Z' }];
+  const remoteOlderDelete = [{ id: 'x1', kind: 'Tasks', name: 'Call Sam', updatedAt: '2026-12-30T10:00:00.000Z', deletedAt: '2026-12-30T10:00:00.000Z' }];
+  const merged1 = mergeItemsWithTrashPrecedence(localNewerRestore, remoteOlderDelete);
+  assert.equal(isActiveItem(merged1[0]), true);
+
+  const localOlderRestore = [{ id: 'x1', kind: 'Tasks', name: 'Call Sam', updatedAt: '2026-12-29T10:00:00.000Z' }];
+  const remoteNewerDelete = [{ id: 'x1', kind: 'Tasks', name: 'Call Sam', updatedAt: '2026-12-31T10:00:00.000Z', deletedAt: '2026-12-31T10:00:00.000Z' }];
+  const merged2 = mergeItemsWithTrashPrecedence(localOlderRestore, remoteNewerDelete);
+  assert.equal(isDeletedItem(merged2[0]), true);
+
+  // Tie preserves local soft-delete (e.g. remote table lacks deleted_at column)
+  const localTieDel = [{ id: 'x1', kind: 'Tasks', name: 'Call Sam', updatedAt: '2026-12-31T10:00:00.000Z', deletedAt: '2026-12-31T10:00:00.000Z' }];
+  const remoteTieActive = [{ id: 'x1', kind: 'Tasks', name: 'Call Sam', updatedAt: '2026-12-31T10:00:00.000Z' }];
+  const merged3 = mergeItemsWithTrashPrecedence(localTieDel, remoteTieActive);
+  assert.equal(isDeletedItem(merged3[0]), true);
+
+  // Validation backward compatibility & invalid timestamp rejection
+  const validState = createDefaultPlannerState();
+  validState.items.push(
+    { id: 'old1', kind: 'Tasks', name: 'Legacy task', date: '2026-12-20', time: '', checked: false, note: '', tag: '', unit: '', target: 100, value: 0 },
+    { id: 'del1', kind: 'Library', name: 'Soft deleted book', date: '2026-12-20', time: '', checked: false, note: '', tag: 'Author', unit: '', target: 300, value: 10, rate: 20, deletedAt: nowIso, deletedBatchId: 'batch_9', updatedAt: nowIso }
+  );
+  assert.equal(validatePlannerData(validState), true);
+  const badState = JSON.parse(JSON.stringify(validState));
+  badState.items[1].deletedAt = 'not-a-timestamp';
+  assert.equal(validatePlannerData(badState), false);
+
+  // Migration round-trip carries deleted_at <-> deletedAt
+  const supaRecords = buildSupabaseRecordsFromState(validState, nowIso);
+  assert.equal(supaRecords.tasks[0].deleted_at, null);
+  assert.equal(supaRecords.libraryBooks[0].deleted_at, nowIso);
+  const rebuilt = buildStateFromSupabaseRows({ tasks: supaRecords.tasks, libraryBooks: supaRecords.libraryBooks }, validState);
+  const rebuiltBook = rebuilt.items.find((x) => x.id === 'del1');
+  assert.equal(rebuiltBook?.deletedAt, nowIso);
+});
+
+test('trash wiring: Undo toast, Trash route, durable offline delete queue, and last-page snapshot', () => {
+  const mainJs = fs.readFileSync(path.join(process.cwd(), 'src/main.js'), 'utf8');
+  const syncJs = fs.readFileSync(path.join(process.cwd(), 'src/lib/sync.js'), 'utf8');
+  assert.ok(mainJs.includes('function showUndoToast('));
+  assert.ok(mainJs.includes('function trashPage()'));
+  assert.ok(mainJs.includes("case 'Trash':"));
+  assert.ok(mainJs.includes('restoreArchivedHabit'));
+  assert.ok(mainJs.includes('runTrashAutoPurge'));
+  assert.ok(mainJs.includes('Cleared Page 1'));
+  assert.ok(syncJs.includes('enqueueRemoteDelete'));
+  assert.ok(syncJs.includes('supportsDeletedAtColumn'));
+  assert.ok(syncJs.includes("q.op === 'delete'"));
+});
+
+test('Library page includes the Notebooks bookshelf while keeping the standalone Notebook page intact', () => {
+  const mainJs = fs.readFileSync(path.join(process.cwd(), 'src/main.js'), 'utf8');
+  assert.ok(mainJs.includes('let notebookReturnView ='));
+  assert.ok(mainJs.includes('function libraryNotebookSection()'));
+  assert.ok(mainJs.includes('function openNotebookFromLibrary('));
+  assert.ok(mainJs.includes('library-notebook-card'));
+  assert.ok(mainJs.includes('nb-library-shelf'));
+  assert.match(mainJs, /openNotebookFromLibrary\s*[,:]/);
+
+  const libraryCaseMatch = mainJs.match(/case 'Library':[\s\S]*?return[\s\S]*?;/);
+  assert.ok(libraryCaseMatch, 'Expected case Library in router');
+  assert.match(mainJs, /case 'Library':[\s\S]{0,400}libraryNotebookSection\(\)/);
+  assert.match(mainJs, /case 'Notes':\s*\n\s*case 'Notebook':[\s\S]{0,300}notesPage\(\)/);
+  assert.match(mainJs, /view === 'Library'[\s\S]{0,200}notebookReturnView\s*=\s*'Library'/);
+  const closeNbMatch = mainJs.match(/function closeNotebook\(\) \{[\s\S]*?\n\}/);
+  assert.ok(closeNbMatch && closeNbMatch[0].includes("notebookReturnView === 'Library' ? 'Library' : 'Notes'"));
+  assert.ok(mainJs.includes('function isNotebookReaderView('));
+  assert.ok(mainJs.includes("if (isNotebookReaderView(view) && activeNotebookId && $('nbReaderWrap')) bindNotebookReaderInteractions();"));
+  assert.ok(mainJs.includes('if (!activeNotebookId || !isNotebookReaderView(view)) return;'));
+  assert.ok(mainJs.includes('isNotebookReaderView(target) && histNbId'));
+  assert.ok(mainJs.includes('rawExisting && isStickyNoteItem(rawExisting)'));
+});
+
+

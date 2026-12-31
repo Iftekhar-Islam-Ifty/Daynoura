@@ -63,6 +63,7 @@ export async function refreshPendingCount(scope) {
 }
 
 const latestStateByScope = new Map();
+let supportsDeletedAtColumn = true;
 
 export async function enqueueSnapshotSync(scope, state, userId) {
   const updatedAt = new Date().toISOString();
@@ -103,8 +104,15 @@ async function upsertInBatches(table, rows, onConflict, userId = null) {
   if (!rows.length) return;
   const BATCH = 100;
   for (let i = 0; i < rows.length; i += BATCH) {
-    const slice = userId ? rows.slice(i, i + BATCH).map((r) => ({ ...r, user_id: userId })) : rows.slice(i, i + BATCH);
-    const { error } = await supabase.from(table).upsert(slice, { onConflict });
+    const rawSlice = userId ? rows.slice(i, i + BATCH).map((r) => ({ ...r, user_id: userId })) : rows.slice(i, i + BATCH);
+    const slice = supportsDeletedAtColumn ? rawSlice : rawSlice.map(({ deleted_at, ...rest }) => rest);
+    let { error } = await supabase.from(table).upsert(slice, { onConflict });
+    if (error && supportsDeletedAtColumn && /deleted_at/i.test(String(error.message || error.details || ''))) {
+      supportsDeletedAtColumn = false;
+      const fallbackSlice = rawSlice.map(({ deleted_at, ...rest }) => rest);
+      const retry = await supabase.from(table).upsert(fallbackSlice, { onConflict });
+      error = retry.error;
+    }
     if (error) throw new Error(`Sync error on ${table}`);
   }
 }
@@ -171,27 +179,80 @@ const ITEM_TABLE_BY_KIND = {
   Library: 'library_books',
 };
 
-export async function deleteRemoteItemByClientId(kind, clientId, userId) {
-  if (!supabase || !userId || !clientId || !isOnline()) return;
+export async function enqueueRemoteDelete(kind, clientId, userId, scope = null) {
+  if (!userId || !clientId) return;
+  const resolvedScope = scope || `user:${userId}`;
   const table = ITEM_TABLE_BY_KIND[kind] || 'planner_items';
-  try {
-    await supabase.from(table).delete().eq('user_id', userId).eq('client_id', clientId);
-  } catch {
-    // Non-fatal; user still sees local deletion and cloud state remains safe
+  await putQueueItem({
+    id: `${resolvedScope}:del:${table}:${clientId}`,
+    scope: resolvedScope,
+    op: 'delete',
+    table,
+    clientId,
+    updatedAt: new Date().toISOString(),
+    retries: 0,
+    nextRetryAt: 0,
+    lastError: '',
+  });
+  pendingCount = (await getQueueForScope(resolvedScope)).length;
+  emit();
+  if (isOnline() && supabase && isSupabaseConfigured) {
+    flushSyncQueue(resolvedScope, userId, () => latestStateByScope.get(resolvedScope)).catch(() => {});
   }
 }
 
-export async function deleteRemoteSelfCareLog(clientId, logDate, userId) {
-  if (!supabase || !userId || !clientId || !logDate || !isOnline()) return;
+export async function enqueueRemoteSelfCareLogDelete(clientId, logDate, userId, scope = null) {
+  if (!userId || !clientId || !logDate) return;
+  const resolvedScope = scope || `user:${userId}`;
+  await putQueueItem({
+    id: `${resolvedScope}:delsc:${clientId}:${logDate}`,
+    scope: resolvedScope,
+    op: 'deleteSelfCareLog',
+    clientId,
+    logDate,
+    updatedAt: new Date().toISOString(),
+    retries: 0,
+    nextRetryAt: 0,
+    lastError: '',
+  });
+  pendingCount = (await getQueueForScope(resolvedScope)).length;
+  emit();
+  if (isOnline() && supabase && isSupabaseConfigured) {
+    flushSyncQueue(resolvedScope, userId, () => latestStateByScope.get(resolvedScope)).catch(() => {});
+  }
+}
+
+export async function deleteRemoteItemByClientId(kind, clientId, userId, scope = null) {
+  if (!userId || !clientId) return;
+  if (!supabase || !isSupabaseConfigured || !isOnline()) {
+    await enqueueRemoteDelete(kind, clientId, userId, scope);
+    return;
+  }
+  const table = ITEM_TABLE_BY_KIND[kind] || 'planner_items';
   try {
-    await supabase
+    const { error } = await supabase.from(table).delete().eq('user_id', userId).eq('client_id', clientId);
+    if (error) await enqueueRemoteDelete(kind, clientId, userId, scope);
+  } catch {
+    await enqueueRemoteDelete(kind, clientId, userId, scope);
+  }
+}
+
+export async function deleteRemoteSelfCareLog(clientId, logDate, userId, scope = null) {
+  if (!userId || !clientId || !logDate) return;
+  if (!supabase || !isSupabaseConfigured || !isOnline()) {
+    await enqueueRemoteSelfCareLogDelete(clientId, logDate, userId, scope);
+    return;
+  }
+  try {
+    const { error } = await supabase
       .from('self_care_logs')
       .delete()
       .eq('user_id', userId)
       .eq('client_id', clientId)
       .eq('log_date', logDate);
+    if (error) await enqueueRemoteSelfCareLogDelete(clientId, logDate, userId, scope);
   } catch {
-    // Non-fatal
+    await enqueueRemoteSelfCareLogDelete(clientId, logDate, userId, scope);
   }
 }
 
@@ -348,11 +409,35 @@ export async function flushSyncQueue(scope, userId, getCurrentState) {
   syncing = true;
   setStatus('Syncing');
   try {
-    const state = getCurrentState();
-    await pushFullStateToSupabase(state, userId);
-    for (const q of ready) {
+    const snapshotOps = ready.filter((q) => !q.op || q.op === 'snapshot');
+    const deleteOps = ready.filter((q) => q.op === 'delete' || q.op === 'deleteSelfCareLog');
+
+    if (snapshotOps.length) {
+      const state = typeof getCurrentState === 'function' ? getCurrentState() : null;
+      if (state) {
+        await pushFullStateToSupabase(state, userId);
+        for (const q of snapshotOps) {
+          await deleteQueueItem(q.id);
+        }
+      }
+    }
+
+    for (const q of deleteOps) {
+      if (q.op === 'delete' && q.table && q.clientId) {
+        const { error } = await supabase.from(q.table).delete().eq('user_id', userId).eq('client_id', q.clientId);
+        if (error) throw new Error(`Delete sync error on ${q.table}`);
+      } else if (q.op === 'deleteSelfCareLog' && q.clientId && q.logDate) {
+        const { error } = await supabase
+          .from('self_care_logs')
+          .delete()
+          .eq('user_id', userId)
+          .eq('client_id', q.clientId)
+          .eq('log_date', q.logDate);
+        if (error) throw new Error('Delete sync error on self_care_logs');
+      }
       await deleteQueueItem(q.id);
     }
+
     await setMeta(`lastSync:${scope}`, new Date().toISOString());
     pendingCount = (await getQueueForScope(scope)).length;
     setStatus(pendingCount ? 'Saved locally' : 'Synced');

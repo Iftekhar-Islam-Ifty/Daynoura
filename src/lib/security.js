@@ -132,7 +132,10 @@ export function validatePlannerData(d) {
       x.target > 0 &&
       Number.isFinite(x.value) &&
       x.value >= 0 &&
-      (x.rate == null || (Number.isFinite(x.rate) && x.rate >= 1))
+      (x.rate == null || (Number.isFinite(x.rate) && x.rate >= 1)) &&
+      (x.deletedAt == null || (typeof x.deletedAt === 'string' && x.deletedAt.length <= 40 && (x.deletedAt === '' || Number.isFinite(Date.parse(x.deletedAt))))) &&
+      (x.deletedBatchId == null || (typeof x.deletedBatchId === 'string' && (x.deletedBatchId === '' || !!safeId(x.deletedBatchId)))) &&
+      (x.updatedAt == null || (typeof x.updatedAt === 'string' && x.updatedAt.length <= 40 && (x.updatedAt === '' || Number.isFinite(Date.parse(x.updatedAt)))))
   );
   if (!itemsOk) return false;
 

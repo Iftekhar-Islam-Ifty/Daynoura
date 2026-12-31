@@ -63,6 +63,10 @@ import {
   filterNotebooksAndSticky,
   computeShelfBookTilt,
   computeShelfReturnTransform,
+  evalCubicBezier,
+  evaluatePageTurnIntent,
+  computePageTurnFrame,
+  shouldCommitPageTurn,
 } from '../src/lib/visuals.js';
 
 test('XSS escaping neutralizes HTML, attributes, and script payloads', () => {
@@ -948,4 +952,86 @@ test('Decluttered Notebook bookshelf filters notebooks and sticky notes together
   assert.ok(css.includes('.nb-return-ghost'));
 });
 
+test('Pointer-driven 3D notebook page turn computes smooth sheet rotation, intent locks, thresholds, and removes arrow buttons', () => {
+  // Cubic-bezier endpoints and monotonic ease
+  assert.equal(evalCubicBezier(0.22, 0.8, 0.2, 1, 0), 0);
+  assert.equal(evalCubicBezier(0.22, 0.8, 0.2, 1, 1), 1);
+  const midEase = evalCubicBezier(0.22, 0.8, 0.2, 1, 0.3);
+  assert.ok(midEase > 0.3 && midEase < 1);
 
+  // Intent detection prioritizes vertical scroll on touch and requires clean horizontal motion
+  assert.equal(evaluatePageTurnIntent({ dx: 2, dy: 14, pointerType: 'touch' }), 'vertical');
+  assert.equal(evaluatePageTurnIntent({ dx: -6, dy: 2, pointerType: 'touch' }), 'pending');
+  assert.equal(evaluatePageTurnIntent({ dx: -24, dy: 4, pointerType: 'touch' }), 'next');
+  assert.equal(evaluatePageTurnIntent({ dx: 24, dy: 4, pointerType: 'touch' }), 'prev');
+  assert.equal(evaluatePageTurnIntent({ dx: -10, dy: 1, pointerType: 'mouse' }), 'next');
+  assert.equal(evaluatePageTurnIntent({ dx: 10, dy: 1, pointerType: 'mouse' }), 'prev');
+
+  // Next vs Prev 3D sheet frames mirror symmetrically
+  const nextStart = computePageTurnFrame({ dir: 'next', progress: 0 });
+  const nextMid = computePageTurnFrame({ dir: 'next', progress: 0.5 });
+  const nextEnd = computePageTurnFrame({ dir: 'next', progress: 1 });
+  assert.equal(nextStart.angleDeg, 0);
+  assert.equal(nextStart.frontVisible, true);
+  assert.equal(nextStart.backVisible, false);
+  assert.ok(nextMid.angleDeg < -60 && nextMid.liftZPx > 10 && nextMid.frontShade > 0.2);
+  assert.equal(nextEnd.angleDeg, -168);
+  assert.equal(nextEnd.backVisible, true);
+  assert.equal(nextEnd.underShadowOpacity, 0);
+
+  const prevStart = computePageTurnFrame({ dir: 'prev', progress: 0 });
+  const prevEnd = computePageTurnFrame({ dir: 'prev', progress: 1 });
+  assert.equal(prevStart.angleDeg, -168);
+  assert.equal(prevStart.underShadowOpacity, 0);
+  assert.equal(prevEnd.angleDeg, 0);
+  assert.equal(prevEnd.frontVisible, true);
+
+  // Distance + velocity commit rules
+  assert.equal(shouldCommitPageTurn({ progress: 0.2, velocityPxPerMs: 0, dir: 'next' }), false);
+  assert.equal(shouldCommitPageTurn({ progress: 0.4, velocityPxPerMs: 0, dir: 'next' }), true);
+  assert.equal(shouldCommitPageTurn({ progress: 0.15, velocityPxPerMs: -0.6, dir: 'next' }), true);
+  assert.equal(shouldCommitPageTurn({ progress: 0.15, velocityPxPerMs: 0.6, dir: 'prev' }), true);
+  assert.equal(shouldCommitPageTurn({ progress: 0.15, velocityPxPerMs: -0.6, dir: 'prev' }), false);
+
+  const mainJs = fs.readFileSync(path.join(process.cwd(), 'src', 'main.js'), 'utf8');
+  const css = fs.readFileSync(path.join(process.cwd(), 'src', 'styles', 'glow.css'), 'utf8');
+
+  assert.doesNotMatch(mainJs, /nb-edge-nav|nb-flip-btn/);
+  assert.ok(mainJs.includes('pointerdown') && mainJs.includes('pointercancel') && mainJs.includes('lostpointercapture'));
+  assert.ok(mainJs.includes('touchmove') && mainJs.includes('hasActiveTextSelection'));
+  assert.ok(mainJs.includes('PageDown') && mainJs.includes('PageUp'));
+  assert.ok(mainJs.includes('mountLiveNbTurnStage') && mainJs.includes('commitNbTurnToPage'));
+  assert.ok(css.includes('button.nb-turn-zone') && css.includes('cursor:grab') && css.includes('cursor:grabbing'));
+  assert.ok(css.includes('.nb-stage.is-grabbing textarea') && css.includes('textarea.nb-page-textarea:focus{outline:none;touch-action:auto}'));
+  assert.ok(css.includes('touch-action:pan-y') && css.includes('transform-origin:center center'));
+  assert.match(css, /\.nb-turn-leaf\.is-live\s+\.nb-leaf-face,\s*\.nb-turn-leaf\.is-live\s+\.nb-open-face\{backface-visibility:visible/);
+  const at84 = computePageTurnFrame({ dir: 'next', progress: 0.5 });
+  const at110 = computePageTurnFrame({ dir: 'next', progress: 0.65 });
+  const at91 = computePageTurnFrame({ dir: 'next', progress: 0.91 });
+  const at97 = computePageTurnFrame({ dir: 'next', progress: 0.97 });
+  assert.equal(at84.frontVisible, true);
+  assert.equal(at110.backVisible, true);
+  assert.equal(at91.leafOpacity, 1);
+  assert.ok(at97.leafOpacity > 0 && at97.leafOpacity < 1);
+
+  // Flash-free overlay entry, swipeable closed cover, and commit-only new page on swipe past end
+  assert.match(css, /\.nb-focus-overlay\.is-entering\{\s*animation:nbOverlayFade/);
+  const baseOverlayBlock = css.match(/\.nb-focus-overlay\{[^}]*\}/);
+  assert.ok(baseOverlayBlock && !baseOverlayBlock[0].includes('nbOverlayFade'), 'Base .nb-focus-overlay must not replay fade on every render');
+  assert.ok(css.includes('.nb-turn-leaf.is-live.is-cover-open .nb-open-face'));
+  const closedCoverBlock = css.match(/\.nb-closed-cover\{[^}]*\}/);
+  assert.ok(closedCoverBlock && closedCoverBlock[0].includes('touch-action:pan-y'), 'Closed cover must set touch-action:pan-y');
+  assert.ok(mainJs.includes('nbOverlayJustOpened'));
+  assert.ok(mainJs.includes('mountLiveNbCoverOpenStage'));
+  assert.ok(mainJs.includes('buildBlankNbPageSnapshot'));
+  assert.ok(mainJs.includes('isNewPage'));
+  assert.ok(mainJs.includes('} else if (closedCover) {'));
+
+  // Blank page creation must live inside commitNbTurnToPage, never inside mountLiveNbTurnStage
+  const mountMatch = mainJs.match(/function mountLiveNbTurnStage\([\s\S]*?\n\}/);
+  assert.ok(mountMatch && !mountMatch[0].includes('db.items.push'), 'mountLiveNbTurnStage must never mutate db.items');
+  const commitMatch = mainJs.match(/function commitNbTurnToPage\([\s\S]*?\n\}/);
+  assert.ok(commitMatch && commitMatch[0].includes('if (isNewPage)') && commitMatch[0].includes('db.items.push'));
+  const animMatch = mainJs.match(/function animateNbTurnSession\([\s\S]*?\n\}/);
+  assert.ok(animMatch && animMatch[0].includes('safetyTimer') && animMatch[0].includes('clearTimers'));
+});

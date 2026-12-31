@@ -56,6 +56,10 @@ import {
   filterNotebooksAndSticky,
   computeShelfBookTilt,
   computeShelfReturnTransform,
+  evalCubicBezier,
+  evaluatePageTurnIntent,
+  computePageTurnFrame,
+  shouldCommitPageTurn,
 } from './lib/visuals.js';
 import {
   esc,
@@ -267,7 +271,10 @@ let nbVvCleanup = null;
 let nbSaveTimer = null;
 let nbSaveState = 'saved'; // 'saved' | 'saving'
 let nbClosingCoverSnapshot = null;
+let nbOverlayJustOpened = false;
 let suppressNbSwipeClickUntil = 0;
+let nbTurnLock = false;
+let nbActiveTurnCleanup = null;
 const NB_PREFS_KEY = 'daynoura_nb_prefs_v1';
 let setupThemeTouched = false;
 let seenMinute = `${new Date().getHours()}:${new Date().getMinutes()}`;
@@ -3771,7 +3778,16 @@ function teardownNbKeyboardWatch() {
   document.body.classList.remove('nb-kb-open');
 }
 
+function resetNbTurnState() {
+  if (typeof nbActiveTurnCleanup === 'function') {
+    nbActiveTurnCleanup();
+    nbActiveTurnCleanup = null;
+  }
+  nbTurnLock = false;
+}
+
 function openNotebook(rawId, targetPageIndex = null, originEl = null) {
+  resetNbTurnState();
   flushActiveNotebookPage(true);
   if ($('modal')?.open) closePop();
   const id = safeId(rawId);
@@ -3805,6 +3821,7 @@ function openNotebook(rawId, targetPageIndex = null, originEl = null) {
   });
 
   activeNotebookId = id;
+  nbOverlayJustOpened = true;
   notebookSettingsOpen = false;
   notebookIndexOpen = false;
   notebookMenuOpen = false;
@@ -3830,6 +3847,7 @@ function openNotebook(rawId, targetPageIndex = null, originEl = null) {
 }
 
 function openNotebookFromCover(targetPageIndex = null) {
+  if (nbTurnLock) return;
   const nb = byId(activeNotebookId);
   if (!nb || !isNotebookCoverItem(nb)) return;
   const pagesList = getNotebookPages(nb.id);
@@ -3838,10 +3856,26 @@ function openNotebookFromCover(targetPageIndex = null) {
     targetPageIndex != null && Number.isFinite(Number(targetPageIndex))
       ? Math.max(0, Math.min(pagesList.length - 1, Math.floor(Number(targetPageIndex))))
       : 0;
+
+  if (notebookViewMode === 'cover' && !isNbReducedMotion() && $('nbStage')?.querySelector('.nb-closed-cover')) {
+    const session = mountLiveNbCoverOpenStage({ nb, pagesList, toIdx: nextIdx });
+    if (session) {
+      animateNbTurnSession(session, {
+        fromProgress: 0,
+        toProgress: 1,
+        commitOnFinish: true,
+        nbId: nb.id,
+        durationMs: 680,
+      });
+      return;
+    }
+  }
+
+  resetNbTurnState();
   activeNotebookPageIndex = nextIdx;
   nb.value = nextIdx + 1;
   notebookViewMode = 'page';
-  notebookFlipDir = 'open';
+  notebookFlipDir = isNbReducedMotion() ? '' : 'open';
   notebookIndexOpen = false;
   notebookMenuOpen = false;
   notebookSettingsOpen = false;
@@ -3853,11 +3887,12 @@ function openNotebookFromCover(targetPageIndex = null) {
 }
 
 function handleNotebookCoverClick() {
-  if (Date.now() <= suppressNbSwipeClickUntil) return;
+  if (nbTurnLock || Date.now() <= suppressNbSwipeClickUntil) return;
   openNotebookFromCover(0);
 }
 
 function showNotebookCover() {
+  resetNbTurnState();
   const nb = byId(activeNotebookId);
   if (!nb) return;
   flushActiveNotebookPage(true);
@@ -3926,6 +3961,7 @@ function playNotebookReturnToShelf(ghostData) {
 }
 
 function closeNotebook() {
+  resetNbTurnState();
   flushActiveNotebookPage(true);
   teardownNbKeyboardWatch();
   if (nbLeafCleanupTimer) {
@@ -3953,6 +3989,7 @@ function closeNotebook() {
   }
 
   activeNotebookId = '';
+  nbOverlayJustOpened = false;
   view = 'Notes';
   notebookViewMode = 'page';
   notebookSettingsOpen = false;
@@ -3993,36 +4030,444 @@ function captureNbPageSnapshot(nb, page, idx, total, dir) {
   };
 }
 
+function isNbReducedMotion() {
+  return (
+    document.body.classList.contains('still') ||
+    (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+  );
+}
+
+function buildNbUnderSheetEl(leafData, stackLayers) {
+  const wrap = document.createElement('div');
+  wrap.className = 'nb-turn-under-sheet';
+  wrap.setAttribute('aria-hidden', 'true');
+  wrap.innerHTML = `<div class="nb-sheet is-staged-under" data-note-tint="${esc(leafData.tint)}" data-paper-style="${esc(leafData.style)}" data-stack-layers="${stackLayers}" style="--nb-lines:${leafData.lines};--nb-line-h:${leafData.lineHeight}px;--nb-font-size:${leafData.fontSize}px;--nb-sheet-h:${leafData.sheetHeight}px">
+      <span class="nb-sheet-binding"></span>
+      <span class="nb-sheet-paper-grain"></span>
+      ${leafData.bookmarked ? '<span class="nb-sheet-bookmark-static"></span>' : ''}
+      <div class="nb-sheet-top">
+        <span class="nb-leaf-title ${leafData.title ? '' : 'is-empty'}">${esc(leafData.title || 'Page title…')}</span>
+        <span class="nb-sheet-top-meta num">${leafData.dateStr ? esc(leafData.dateStr) : `p.${leafData.pageNum}`}</span>
+      </div>
+      <div class="nb-sheet-surface"><pre class="nb-leaf-body ${leafData.note ? '' : 'is-empty'}">${esc(leafData.note || 'Write on this page…')}</pre></div>
+      <div class="nb-sheet-foot num">
+        <div class="nb-foot-left">
+          <span>${leafData.wordCount} ${leafData.wordCount === 1 ? 'word' : 'words'}</span>
+          <span class="nb-meta-sep">·</span>
+          <span>Saved</span>
+        </div>
+        <span class="nb-page-stamp">${leafData.pageNum} / ${leafData.totalPages}</span>
+      </div>
+    </div>
+    <span class="nb-turn-under-shadow"></span>`;
+  return wrap;
+}
+
+function buildNbTurnLeafEl(leafData, dir, stackLayers) {
+  const leaf = document.createElement('div');
+  leaf.className = `nb-turn-leaf is-live is-${dir}`;
+  leaf.setAttribute('aria-hidden', 'true');
+  leaf.innerHTML = `<div class="nb-leaf-face nb-leaf-front nb-sheet" data-note-tint="${esc(leafData.tint)}" data-paper-style="${esc(leafData.style)}" data-stack-layers="${stackLayers}" style="--nb-lines:${leafData.lines};--nb-line-h:${leafData.lineHeight}px;--nb-font-size:${leafData.fontSize}px;--nb-sheet-h:${leafData.sheetHeight}px">
+      <span class="nb-sheet-binding"></span>
+      <span class="nb-sheet-paper-grain"></span>
+      ${leafData.bookmarked ? '<span class="nb-sheet-bookmark-static"></span>' : ''}
+      <div class="nb-sheet-top">
+        <span class="nb-leaf-title ${leafData.title ? '' : 'is-empty'}">${esc(leafData.title || 'Page title…')}</span>
+        <span class="nb-sheet-top-meta num">${leafData.dateStr ? esc(leafData.dateStr) : `p.${leafData.pageNum}`}</span>
+      </div>
+      <div class="nb-sheet-surface"><pre class="nb-leaf-body ${leafData.note ? '' : 'is-empty'}">${esc(leafData.note || 'Write on this page…')}</pre></div>
+      <div class="nb-sheet-foot num">
+        <div class="nb-foot-left">
+          <span>${leafData.wordCount} ${leafData.wordCount === 1 ? 'word' : 'words'}</span>
+          <span class="nb-meta-sep">·</span>
+          <span>Saved</span>
+        </div>
+        <span class="nb-page-stamp">${leafData.pageNum} / ${leafData.totalPages}</span>
+      </div>
+      <span class="nb-leaf-edge-highlight"></span>
+      <span class="nb-leaf-shade"></span>
+    </div>
+    <div class="nb-leaf-face nb-leaf-back nb-sheet" data-note-tint="${esc(leafData.tint)}">
+      <span class="nb-sheet-paper-grain"></span>
+      <span class="nb-leaf-back-binding"></span>
+      <span class="nb-leaf-back-grain"></span>
+      <span class="nb-leaf-edge-highlight is-back"></span>
+      <span class="nb-leaf-shade is-back"></span>
+    </div>`;
+  return leaf;
+}
+
+function buildBlankNbPageSnapshot(nb, pageNum, totalPages) {
+  if (!nb) return null;
+  const cfg = getNotebookConfig(nb);
+  const metrics = calcSheetLineMetrics(cfg.lines);
+  return {
+    dir: 'next',
+    title: '',
+    note: '',
+    pageNum,
+    totalPages,
+    dateStr: safeDate(date) ? fmt(date, { month: 'short', day: 'numeric' }) : '',
+    bookmarked: false,
+    style: cfg.style,
+    tint: cfg.tint,
+    lines: metrics.lines,
+    lineHeight: metrics.lineHeight,
+    fontSize: metrics.fontSize,
+    sheetHeight: metrics.sheetHeight,
+    wordCount: 0,
+  };
+}
+
+function buildNbCoverLeafEl(nb, cov) {
+  const leaf = document.createElement('div');
+  leaf.className = 'nb-turn-leaf is-live is-cover-open';
+  leaf.style.setProperty('--nb-cover', cov.cover);
+  leaf.style.setProperty('--nb-spine', cov.spine);
+  leaf.style.setProperty('--nb-foil', cov.foil);
+  leaf.style.setProperty('--nb-ink', cov.ink);
+  leaf.setAttribute('aria-hidden', 'true');
+  leaf.innerHTML = `<div class="nb-open-face nb-open-face-front">
+      <span class="nb-open-spine"></span>
+      <span class="nb-open-sheen"></span>
+      <span class="nb-open-subject">${esc(nb.tag || 'General')}</span>
+      <div class="nb-open-plate">
+        <strong>${esc(nb.name || 'Notebook')}</strong>
+      </div>
+      <span class="nb-cover-ribbon-subtle"></span>
+    </div>
+    <div class="nb-open-face nb-open-face-back">
+      <span class="nb-open-endpaper-line"></span>
+      <span class="nb-open-exlibris">${esc(nb.name || 'Notebook')}</span>
+    </div>`;
+  return leaf;
+}
+
+function mountLiveNbCoverOpenStage({ nb, pagesList, toIdx = 0 }) {
+  const stage = $('nbStage');
+  const frame = stage?.querySelector('.nb-book-frame');
+  const closedCover = stage?.querySelector('.nb-closed-cover');
+  if (!stage || !frame || !closedCover || !nb || !pagesList?.length) return null;
+
+  if (nbLeafCleanupTimer) {
+    clearTimeout(nbLeafCleanupTimer);
+    nbLeafCleanupTimer = null;
+  }
+  closedCover.classList.remove('is-lifting', 'is-closing');
+  stage.classList.remove('is-opening', 'is-closing-cover');
+  stage.querySelectorAll('.nb-close-under-page').forEach((el) => el.remove());
+  closedCover.style.transition = '';
+  closedCover.style.transformOrigin = '';
+  closedCover.style.transform = '';
+  closedCover.style.opacity = '';
+
+  const safeTo = Math.max(0, Math.min(pagesList.length - 1, Math.floor(Number(toIdx) || 0)));
+  const targetSnap = captureNbPageSnapshot(nb, pagesList[safeTo], safeTo, pagesList.length, 'next');
+  if (!targetSnap) return null;
+
+  const cfg = getNotebookConfig(nb);
+  const cov = getNotebookCover(cfg.cover);
+  const underLayers = computePaperStackLayers(pagesList.length, safeTo);
+  const underWrap = buildNbUnderSheetEl(targetSnap, underLayers);
+  const underShadow = underWrap.querySelector('.nb-turn-under-shadow');
+  const leafEl = buildNbCoverLeafEl(nb, cov);
+  const frontFace = leafEl.querySelector('.nb-open-face-front');
+  const backFace = leafEl.querySelector('.nb-open-face-back');
+
+  closedCover.style.visibility = 'hidden';
+  frame.appendChild(underWrap);
+  frame.appendChild(leafEl);
+  stage.classList.add('is-turning', 'is-live-turn', 'is-turn-next');
+
+  const applyProgress = (progress) => {
+    const f = computePageTurnFrame({ dir: 'next', progress });
+    const zPx = Number((f.liftZPx + 2).toFixed(2));
+    leafEl.style.transform = `translate3d(0, 0, ${zPx}px) rotateY(${f.angleDeg}deg) scaleX(${f.scaleX})`;
+    leafEl.style.opacity = String(f.leafOpacity);
+    if (frontFace) frontFace.style.visibility = f.frontVisible ? 'visible' : 'hidden';
+    if (backFace) backFace.style.visibility = f.backVisible ? 'visible' : 'hidden';
+    leafEl.style.setProperty('--nb-p-edge-light', String(f.edgeLight));
+    if (underShadow) {
+      underShadow.style.opacity = String(f.underShadowOpacity);
+      underShadow.style.transform = `translate3d(${f.underShadowShiftPct}%, 0, 0)`;
+    }
+  };
+
+  const unmount = () => {
+    stage.classList.remove('is-turning', 'is-live-turn', 'is-turn-next', 'is-grabbing');
+    underWrap.remove();
+    leafEl.remove();
+    if (closedCover.isConnected) {
+      closedCover.style.visibility = '';
+      closedCover.style.opacity = '';
+    }
+  };
+
+  return { dir: 'next', fromIdx: -1, toIdx: safeTo, isNewPage: false, isCoverOpen: true, applyProgress, unmount };
+}
+
+function mountLiveNbTurnStage({ nb, pagesList, fromIdx, toIdx, dir, isNewPage = false }) {
+  const stage = $('nbStage');
+  const frame = stage?.querySelector('.nb-book-frame');
+  const sheet = $('nbActiveSheet');
+  if (!stage || !frame || !sheet) return null;
+
+  if (nbLeafCleanupTimer) {
+    clearTimeout(nbLeafCleanupTimer);
+    nbLeafCleanupTimer = null;
+  }
+  sheet.classList.remove('book-open', 'flip-next', 'flip-prev');
+  stage.classList.remove('is-opening', 'is-closing-cover');
+  stage.querySelectorAll('.nb-opening-cover, .nb-open-shadow').forEach((el) => el.remove());
+
+  const fromSnap = captureNbPageSnapshot(nb, pagesList[fromIdx], fromIdx, pagesList.length, dir);
+  const toSnap = isNewPage
+    ? buildBlankNbPageSnapshot(nb, pagesList.length + 1, pagesList.length + 1)
+    : captureNbPageSnapshot(nb, pagesList[toIdx], toIdx, pagesList.length, dir);
+  if (!fromSnap || !toSnap) return null;
+
+  const underSnap = dir === 'next' ? toSnap : fromSnap;
+  const leafSnap = dir === 'next' ? fromSnap : toSnap;
+  const totalForLayers = isNewPage ? pagesList.length + 1 : pagesList.length;
+  const underLayers = isNewPage && dir === 'next' ? 0 : computePaperStackLayers(totalForLayers, dir === 'next' ? toIdx : fromIdx);
+  const leafLayers = computePaperStackLayers(totalForLayers, dir === 'next' ? fromIdx : toIdx);
+
+  const underWrap = buildNbUnderSheetEl(underSnap, underLayers);
+  const underShadow = underWrap.querySelector('.nb-turn-under-shadow');
+  const leafEl = buildNbTurnLeafEl(leafSnap, dir, leafLayers);
+  const frontFace = leafEl.querySelector('.nb-leaf-front');
+  const backFace = leafEl.querySelector('.nb-leaf-back');
+
+  sheet.style.visibility = 'hidden';
+  frame.appendChild(underWrap);
+  frame.appendChild(leafEl);
+  stage.classList.add('is-turning', 'is-live-turn', dir === 'next' ? 'is-turn-next' : 'is-turn-prev');
+
+  const applyProgress = (progress) => {
+    const f = computePageTurnFrame({ dir, progress });
+    const zPx = Number((f.liftZPx + 2).toFixed(2));
+    leafEl.style.transform = `translate3d(0, 0, ${zPx}px) rotateY(${f.angleDeg}deg) scaleX(${f.scaleX})`;
+    leafEl.style.opacity = String(f.leafOpacity);
+    if (frontFace) frontFace.style.visibility = f.frontVisible ? 'visible' : 'hidden';
+    if (backFace) backFace.style.visibility = f.backVisible ? 'visible' : 'hidden';
+    leafEl.style.setProperty('--nb-p-front-shade', String(f.frontShade));
+    leafEl.style.setProperty('--nb-p-back-shade', String(f.backShade));
+    leafEl.style.setProperty('--nb-p-edge-light', String(f.edgeLight));
+    if (underShadow) {
+      underShadow.style.opacity = String(f.underShadowOpacity);
+      underShadow.style.transform = `translate3d(${f.underShadowShiftPct}%, 0, 0)`;
+    }
+  };
+
+  const unmount = () => {
+    stage.classList.remove('is-turning', 'is-live-turn', 'is-turn-next', 'is-turn-prev', 'is-grabbing');
+    underWrap.remove();
+    leafEl.remove();
+    if (sheet.isConnected) {
+      sheet.style.visibility = '';
+      sheet.style.opacity = '';
+    }
+  };
+
+  return { dir, fromIdx, toIdx, isNewPage: Boolean(isNewPage), isCoverOpen: false, applyProgress, unmount };
+}
+
+function commitNbTurnToPage(nbId, toIdx, { isNewPage = false } = {}) {
+  const nb = byId(nbId);
+  if (!nb || activeNotebookId !== nbId) return;
+  let pagesList = getNotebookPages(nb.id);
+  if (!pagesList.length && !isNewPage) return;
+
+  let safeTo = Math.max(0, Math.min(Math.max(0, pagesList.length - 1), toIdx));
+  if (isNewPage) {
+    const insertAt = pagesList.length;
+    pagesList.forEach((p, idx) => {
+      p.value = idx + 1;
+    });
+    db.items.push({
+      id: uid(),
+      kind: 'Notebook',
+      name: '',
+      date: safeDate(date) ? date : today(),
+      time: '',
+      checked: false,
+      note: '',
+      tag: '',
+      unit: encodeNotebookPageUnit(nb.id),
+      target: 100,
+      value: insertAt + 1,
+      rate: 20,
+    });
+    pagesList = getNotebookPages(nb.id);
+    safeTo = insertAt;
+    toast(`Page ${insertAt + 1} added`);
+  }
+
+  activeNotebookPageIndex = safeTo;
+  nb.value = safeTo + 1;
+  notebookViewMode = 'page';
+  notebookFlipDir = '';
+  nbTurningSnapshot = null;
+  nbClosingCoverSnapshot = null;
+  nbLiftOriginRect = null;
+  notebookIndexOpen = false;
+  notebookMenuOpen = false;
+  notebookSettingsOpen = false;
+  save();
+  render();
+}
+
+function animateNbTurnSession(session, { fromProgress, toProgress, commitOnFinish, nbId, durationMs }) {
+  let rafId = 0;
+  let safetyTimer = 0;
+  let cancelled = false;
+  let finished = false;
+  const start = Math.max(0, Math.min(1, Number(fromProgress) || 0));
+  const end = Math.max(0, Math.min(1, Number(toProgress) || 0));
+  const reduced = isNbReducedMotion();
+  const baseMs = Number.isFinite(durationMs)
+    ? durationMs
+    : commitOnFinish
+      ? Math.round(Math.max(420, Math.min(680, 640 * (1 - start * 0.45))))
+      : Math.round(Math.max(240, Math.min(420, 360 * Math.max(0.35, start))));
+
+  const clearTimers = () => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    if (safetyTimer) {
+      clearTimeout(safetyTimer);
+      safetyTimer = 0;
+    }
+  };
+
+  const finish = () => {
+    if (cancelled || finished) return;
+    finished = true;
+    clearTimers();
+    nbActiveTurnCleanup = null;
+    nbTurnLock = false;
+    if (!$('nbReaderWrap') || activeNotebookId !== nbId) {
+      session?.unmount?.();
+      return;
+    }
+    if (commitOnFinish) {
+      commitNbTurnToPage(nbId, session.toIdx, { isNewPage: Boolean(session.isNewPage) });
+    } else {
+      session?.unmount?.();
+    }
+  };
+
+  nbTurnLock = true;
+  nbActiveTurnCleanup = () => {
+    cancelled = true;
+    clearTimers();
+    session?.unmount?.();
+    nbTurnLock = false;
+  };
+
+  if (reduced) {
+    session?.unmount?.();
+    const sheet = $('nbActiveSheet');
+    if (commitOnFinish && sheet) {
+      const t0 = performance.now();
+      const fadeTick = (now) => {
+        if (cancelled || finished) return;
+        const t = Math.min(1, (now - t0) / 130);
+        sheet.style.opacity = String(Number((1 - t * 0.45).toFixed(3)));
+        if (t < 1 && sheet.isConnected) {
+          rafId = requestAnimationFrame(fadeTick);
+        } else {
+          finish();
+        }
+      };
+      safetyTimer = setTimeout(finish, 220);
+      rafId = requestAnimationFrame(fadeTick);
+    } else {
+      finish();
+    }
+    return;
+  }
+
+  const t0 = performance.now();
+  const tick = (now) => {
+    if (cancelled || finished) return;
+    if (!$('nbReaderWrap') || activeNotebookId !== nbId) {
+      nbActiveTurnCleanup?.();
+      nbActiveTurnCleanup = null;
+      return;
+    }
+    const rawT = baseMs <= 0 ? 1 : Math.min(1, (now - t0) / baseMs);
+    const eased = evalCubicBezier(0.22, 0.8, 0.2, 1, rawT);
+    const curP = start + (end - start) * eased;
+    session.applyProgress(curP);
+    if (rawT < 1) {
+      rafId = requestAnimationFrame(tick);
+    } else {
+      finish();
+    }
+  };
+  session.applyProgress(start);
+  safetyTimer = setTimeout(() => {
+    if (cancelled || finished) return;
+    try {
+      session.applyProgress(end);
+    } catch {
+      // ignore
+    }
+    finish();
+  }, Math.max(120, baseMs + 100));
+  rafId = requestAnimationFrame(tick);
+}
+
 function flipNotebookPage(delta) {
+  if (nbTurnLock) return;
   const nb = byId(activeNotebookId);
   if (!nb) return;
   if (notebookViewMode === 'cover') {
     if (delta > 0) openNotebookFromCover(0);
     return;
   }
-  flushActiveNotebookPage(true);
+  flushActiveNotebookPage(false);
   const pagesList = getNotebookPages(nb.id);
   if (!pagesList.length) return;
-  const target = activeNotebookPageIndex + Number(delta || 0);
-  if (target < 0) {
-    showNotebookCover();
+  const step = Number(delta || 0) >= 0 ? 1 : -1;
+  if (step < 0 && activeNotebookPageIndex <= 0) return;
+
+  const isNewPage = step > 0 && activeNotebookPageIndex >= pagesList.length - 1;
+  const target = isNewPage ? pagesList.length : activeNotebookPageIndex + step;
+  const dir = step > 0 ? 'next' : 'prev';
+
+  if (isNbReducedMotion()) {
+    nbTurnLock = true;
+    animateNbTurnSession(
+      { dir, fromIdx: activeNotebookPageIndex, toIdx: target, isNewPage, unmount() {} },
+      { fromProgress: 0, toProgress: 1, commitOnFinish: true, nbId: nb.id, durationMs: 130 }
+    );
     return;
   }
-  if (target >= pagesList.length) {
-    addNotebookPage(true);
-    return;
-  }
-  const dir = delta > 0 ? 'next' : 'prev';
-  nbTurningSnapshot = captureNbPageSnapshot(nb, pagesList[activeNotebookPageIndex], activeNotebookPageIndex, pagesList.length, dir);
-  activeNotebookPageIndex = target;
-  nb.value = target + 1;
-  notebookIndexOpen = false;
-  notebookFlipDir = dir;
-  save();
-  render();
+
+  const session = mountLiveNbTurnStage({
+    nb,
+    pagesList,
+    fromIdx: activeNotebookPageIndex,
+    toIdx: target,
+    dir,
+    isNewPage,
+  });
+  if (!session) return;
+  animateNbTurnSession(session, {
+    fromProgress: 0,
+    toProgress: 1,
+    commitOnFinish: true,
+    nbId: nb.id,
+    durationMs: 640,
+  });
 }
 
 function goNotebookPage(idx) {
+  resetNbTurnState();
   const nb = byId(activeNotebookId);
   if (!nb) return;
   const pagesList = getNotebookPages(nb.id);
@@ -4060,6 +4505,7 @@ function jumpNotebookPageFromInput(formEl) {
 }
 
 function addNotebookPage(afterCurrent = true) {
+  resetNbTurnState();
   const nb = byId(activeNotebookId);
   if (!nb) return;
   flushActiveNotebookPage(false);
@@ -4100,6 +4546,7 @@ function addNotebookPage(afterCurrent = true) {
 }
 
 async function deleteCurrentNotebookPage() {
+  resetNbTurnState();
   const nb = byId(activeNotebookId);
   if (!nb) return;
   const pagesList = getNotebookPages(nb.id);
@@ -4763,7 +5210,12 @@ function notebookReaderPage(nb) {
   const hasOverflow = String(page?.note || '').split(/\r?\n/).length > cfg.lines;
   const dateStamp = safeDate(page?.date) ? fmt(page.date, { month: 'short', day: 'numeric' }) : '';
 
+  const isEntering = nbOverlayJustOpened;
+  nbOverlayJustOpened = false;
   const hasPopoverOpen = notebookMenuOpen || notebookSettingsOpen || notebookIndexOpen;
+  const canPrevPage = !isCover && safeIdx > 0;
+  const canNextPage = !isCover;
+  const canTurnAny = isCover ? pagesList.length > 0 : true;
 
   const menuPopover = notebookMenuOpen
     ? `<div id="nbMenuPopover" class="nb-menu-popover" role="menu" aria-label="Notebook options">
@@ -4931,7 +5383,7 @@ function notebookReaderPage(nb) {
       <div class="nb-sheet-foot num"><span>${leafData.wordCount} ${leafData.wordCount === 1 ? 'word' : 'words'}</span><span class="nb-page-stamp">— ${leafData.pageNum} —</span></div>
     </div>`;
 
-  return `<div id="nbReaderWrap" class="nb-reader-wrap nb-focus-overlay" data-nb-font="${esc(nbFont)}" data-nb-mode="${isCover ? 'cover' : 'page'}" style="--nb-cover:${cov.cover};--nb-spine:${cov.spine}">
+  return `<div id="nbReaderWrap" class="nb-reader-wrap nb-focus-overlay${isEntering ? ' is-entering' : ''}" data-nb-font="${esc(nbFont)}" data-nb-mode="${isCover ? 'cover' : 'page'}" style="--nb-cover:${cov.cover};--nb-spine:${cov.spine}">
     <header class="nb-focus-top">
       <button type="button" class="nb-focus-icon-btn nb-back-btn" onclick="closeNotebook()" title="Back to shelf" aria-label="Close notebook to shelf">${navIcon('ChevronLeft', 20)}</button>
       <div class="nb-focus-title-slot">
@@ -4948,9 +5400,7 @@ function notebookReaderPage(nb) {
     ${indexPanel}
 
     <div class="nb-stage-shell">
-      ${!isCover ? `<button type="button" class="nb-edge-nav nb-edge-prev" onclick="flipNotebookPage(-1)" title="${safeIdx <= 0 ? 'Close to cover' : 'Previous page'}" aria-label="${safeIdx <= 0 ? 'Close to cover' : 'Previous page'}">${navIcon('ChevronLeft', 20)}</button>` : ''}
-
-      <div id="nbStage" class="nb-stage${isCover ? ' is-cover-view' : ''}${flipDir === 'open' ? ' is-opening' : flipDir === 'cover-close' ? ' is-closing-cover' : turnSnap ? ` is-turning is-turn-${turnSnap.dir}` : ''}">
+      <div id="nbStage" class="nb-stage${isCover ? ' is-cover-view' : ''}${flipDir === 'open' ? ' is-opening' : flipDir === 'cover-close' ? ' is-closing-cover' : turnSnap ? ` is-turning is-turn-${turnSnap.dir}` : ''}" data-can-turn="${canTurnAny ? '1' : '0'}" data-can-prev="${canPrevPage ? '1' : '0'}" data-can-next="${canNextPage ? '1' : '0'}">
         <div class="nb-book-frame${isCover ? ' is-cover-frame' : ''}">
           ${
             isCover
@@ -4961,9 +5411,11 @@ function notebookReaderPage(nb) {
                     ? `<div class="nb-turn-under-sheet" aria-hidden="true">${leafReplica(turnSnap, '')}<span class="nb-turn-under-shadow"></span></div>`
                     : ''
                 }
-                <div id="nbActiveSheet" class="nb-sheet${flipCls}" data-note-tint="${esc(cfg.tint)}" data-paper-style="${esc(cfg.style)}" data-stack-layers="${stackLayers}" style="--nb-lines:${metrics.lines};--nb-line-h:${metrics.lineHeight}px;--nb-font-size:${metrics.fontSize}px;--nb-sheet-h:${metrics.sheetHeight}px">
+                <div id="nbActiveSheet" class="nb-sheet${flipCls}" data-can-turn="${canTurnAny ? '1' : '0'}" data-note-tint="${esc(cfg.tint)}" data-paper-style="${esc(cfg.style)}" data-stack-layers="${stackLayers}" style="--nb-lines:${metrics.lines};--nb-line-h:${metrics.lineHeight}px;--nb-font-size:${metrics.fontSize}px;--nb-sheet-h:${metrics.sheetHeight}px">
                   <span class="nb-sheet-binding" aria-hidden="true"></span>
                   <span class="nb-sheet-paper-grain" aria-hidden="true"></span>
+                  ${canPrevPage ? `<button type="button" class="nb-turn-zone is-prev" data-nb-zone="prev" aria-label="Previous page" title="Previous page"></button>` : ''}
+                  ${canNextPage ? `<button type="button" class="nb-turn-zone is-next" data-nb-zone="next" aria-label="${safeIdx >= pagesList.length - 1 ? 'Next page (add new page)' : 'Next page'}" title="${safeIdx >= pagesList.length - 1 ? 'Next page (adds new page)' : 'Next page'}"></button>` : ''}
                   <button type="button" id="nbRibbonBookmark" class="nb-ribbon-bookmark ${page?.checked ? 'is-pinned' : ''}" role="button" aria-pressed="${Boolean(page?.checked)}" title="${page?.checked ? 'Ribbon bookmark (tap to remove)' : 'Tap or pull to move ribbon bookmark here'}" aria-label="${page?.checked ? 'Remove ribbon bookmark from this page' : 'Move ribbon bookmark to this page'}">
                     <span class="nb-ribbon-fold" aria-hidden="true"></span>
                   </button>
@@ -4982,7 +5434,11 @@ function notebookReaderPage(nb) {
 
                   <div id="nbOverflowPrompt" class="nb-overflow-bar" ${hasOverflow ? '' : 'hidden'}>
                     <span>End of page</span>
-                    <button type="button" class="mini" onclick="flipNotebookPage(1)">Next page →</button>
+                    ${
+                      canNextPage
+                        ? `<button type="button" class="mini" onclick="flipNotebookPage(1)">Next page</button>`
+                        : `<button type="button" class="mini" onclick="addNotebookPage(true)">+ New page</button>`
+                    }
                   </div>
 
                   <div class="nb-sheet-foot num">
@@ -4995,7 +5451,6 @@ function notebookReaderPage(nb) {
                   </div>
                   ${flipDir === 'open' ? '<span class="nb-open-shadow" aria-hidden="true"></span>' : ''}
                   ${turnSnap && turnSnap.dir === 'next' ? '<span class="nb-turn-under-shadow is-reveal" aria-hidden="true"></span>' : ''}
-                  <span class="nb-drag-edge-shade" aria-hidden="true"></span>
                 </div>
                 ${
                   flipDir === 'open'
@@ -5060,20 +5515,16 @@ function notebookReaderPage(nb) {
           }
         </div>
       </div>
-
-      ${!isCover ? `<button type="button" class="nb-edge-nav nb-edge-next" onclick="flipNotebookPage(1)" title="${safeIdx >= pagesList.length - 1 ? 'Add new page' : 'Next page'}" aria-label="${safeIdx >= pagesList.length - 1 ? 'Add new page' : 'Next page'}">${navIcon(safeIdx < pagesList.length - 1 ? 'ChevronRight' : 'Plus', 20)}</button>` : ''}
     </div>
 
     ${
       isCover
         ? ''
-        : `<nav id="nbPagerBar" class="nb-pager" aria-label="Notebook page navigation">
-            <button type="button" class="nb-flip-btn" onclick="flipNotebookPage(-1)" aria-label="${safeIdx <= 0 ? 'Close to cover' : 'Previous page'}">${navIcon('ChevronLeft', 18)}</button>
+        : `<nav id="nbPagerBar" class="nb-pager" data-can-turn="${canTurnAny ? '1' : '0'}" aria-label="Notebook page navigation">
             <button type="button" class="nb-pager-center num" onclick="toggleNotebookIndexPanel()" aria-expanded="${notebookIndexOpen}" aria-label="Jump to page or open contents">
               <span class="nb-pager-label">${safeIdx + 1} / ${pagesList.length}</span>
               ${ribbonPageNum ? `<span class="nb-pager-ribbon-dot" title="Ribbon on page ${ribbonPageNum}"></span>` : ''}
             </button>
-            <button type="button" class="nb-flip-btn" onclick="flipNotebookPage(1)" aria-label="${safeIdx >= pagesList.length - 1 ? 'Add next page' : 'Next page'}">${navIcon(safeIdx < pagesList.length - 1 ? 'ChevronRight' : 'Plus', 18)}</button>
           </nav>
           <div id="nbKbBar" class="nb-kb-bar" aria-label="Writing bar">
             <span class="nb-kb-meta num">p.${safeIdx + 1}/${pagesList.length} · <span id="nbKbSaveState" class="nb-save-state ${nbSaveState === 'saving' ? 'is-saving' : ''}">${nbSaveState === 'saving' ? 'Saving…' : 'Saved'}</span></span>
@@ -5084,6 +5535,7 @@ function notebookReaderPage(nb) {
 }
 
 function bindNotebookReaderInteractions() {
+  resetNbTurnState();
   updateNbOverflowUi();
   const stage = $('nbStage');
   const pager = $('nbPagerBar');
@@ -5106,6 +5558,7 @@ function bindNotebookReaderInteractions() {
     stage.querySelectorAll('.nb-opening-cover, .nb-turn-leaf, .nb-turn-under-sheet, .nb-open-shadow, .nb-turn-under-shadow, .nb-close-under-page').forEach((el) => el.remove());
     if (sheet) sheet.classList.remove('book-open', 'flip-next', 'flip-prev');
     if (closedCover) closedCover.classList.remove('is-lifting', 'is-closing');
+    $('nbReaderWrap')?.classList.remove('is-entering');
   };
 
   const openCover = stage.querySelector('.nb-opening-cover');
@@ -5247,140 +5700,425 @@ function bindNotebookReaderInteractions() {
     ribbonEl.addEventListener('pointercancel', endDrag);
   }
 
-  const hasTextSelection = () => {
+  const hasActiveTextSelection = (originEl, allowStaleTextarea = false) => {
     try {
       const sel = window.getSelection?.();
-      return Boolean(sel && String(sel.toString()).length > 0);
+      if (!sel || !String(sel.toString()).length) return false;
+      if (allowStaleTextarea) {
+        const anchor = sel.anchorNode;
+        const el = anchor?.nodeType === 1 ? anchor : anchor?.parentElement;
+        const inEditor = el?.closest?.('textarea, input');
+        if (inEditor && inEditor !== originEl && document.activeElement !== inEditor) {
+          return false;
+        }
+        const tEditor = originEl?.closest?.('textarea, input');
+        if (!tEditor && inEditor) {
+          return false;
+        }
+      }
+      return true;
     } catch {
       return false;
     }
   };
 
-  const wireSwipe = (targetEl, allowOverTextarea = false) => {
-    if (!targetEl) return;
-    let tracking = false;
-    let locked = false;
+  const wirePointerTurn = (targetEl) => {
+    if (!targetEl || (!sheet && !closedCover)) return;
+    const isCoverTarget = !sheet && Boolean(closedCover);
+    let activePointerId = null;
+    let gestureEnded = false;
+    let pointerType = 'touch';
+    let downTarget = null;
+    let startedInEditor = false;
+    let capturedOnTarget = false;
     let startX = 0;
     let startY = 0;
-    let lastDx = 0;
+    let startTime = 0;
+    let lastX = 0;
+    let lastY = 0;
+    let lastTime = 0;
+    let velocityPxPerMs = 0;
+    let deadzoneOffset = 0;
+    let downZone = '';
+    let intent = 'pending'; // 'pending' | 'vertical' | 'next' | 'prev'
+    let turnSession = null;
+    let curProgress = 0;
+    let dragRafId = 0;
+    let winBound = false;
 
-    const reset = () => {
-      dragTarget.style.transition = '';
-      dragTarget.style.transform = '';
-      if (sheet) sheet.style.setProperty('--nb-drag-shade', '0');
+    const onWinMove = (e) => handleMove(e);
+    const onWinUp = (e) => endOrCancel(e, false);
+    const onWinCancel = (e) => endOrCancel(e, true);
+
+    const bindWinListeners = () => {
+      if (winBound) return;
+      winBound = true;
+      window.addEventListener('pointermove', onWinMove);
+      window.addEventListener('pointerup', onWinUp);
+      window.addEventListener('pointercancel', onWinCancel);
     };
 
-    targetEl.addEventListener(
-      'touchstart',
-      (e) => {
-        if (e.touches.length !== 1) return;
-        if (hasTextSelection()) return;
-        const onTextarea = e.target?.tagName === 'TEXTAREA' || e.target?.tagName === 'INPUT';
-        if (!allowOverTextarea && onTextarea && document.activeElement === e.target) return;
-        if (e.target?.closest?.('button, input[type="range"], input[type="number"], .nb-ribbon-bookmark')) return;
-        tracking = true;
-        locked = false;
-        startX = e.touches[0].clientX;
-        startY = e.touches[0].clientY;
-        lastDx = 0;
-        dragTarget.style.transition = 'none';
-      },
-      { passive: true }
-    );
+    const unbindWinListeners = () => {
+      if (!winBound) return;
+      winBound = false;
+      window.removeEventListener('pointermove', onWinMove);
+      window.removeEventListener('pointerup', onWinUp);
+      window.removeEventListener('pointercancel', onWinCancel);
+    };
 
-    targetEl.addEventListener(
-      'touchmove',
-      (e) => {
-        if (!tracking || e.touches.length !== 1) return;
-        if (hasTextSelection()) {
-          tracking = false;
-          locked = false;
-          reset();
+    const resetTracker = () => {
+      unbindWinListeners();
+      if (dragRafId) {
+        cancelAnimationFrame(dragRafId);
+        dragRafId = 0;
+      }
+      if (capturedOnTarget && activePointerId != null && targetEl.hasPointerCapture?.(activePointerId)) {
+        try {
+          targetEl.releasePointerCapture(activePointerId);
+        } catch {
+          // ignore
+        }
+      }
+      capturedOnTarget = false;
+      stage.classList.remove('is-grabbing');
+      activePointerId = null;
+      downTarget = null;
+      startedInEditor = false;
+      intent = 'pending';
+      downZone = '';
+      curProgress = 0;
+      velocityPxPerMs = 0;
+      deadzoneOffset = 0;
+      startTime = 0;
+      turnSession = null;
+    };
+
+    const scheduleFramePaint = () => {
+      if (dragRafId || !turnSession) return;
+      dragRafId = requestAnimationFrame(() => {
+        dragRafId = 0;
+        if (turnSession) turnSession.applyProgress(curProgress);
+      });
+    };
+
+    // Subtle click handler on outer edge zones (keyboard or mouse click)
+    targetEl.querySelectorAll('.nb-turn-zone').forEach((zoneBtn) => {
+      zoneBtn.addEventListener('click', (ev) => {
+        if (Date.now() <= suppressNbSwipeClickUntil) {
+          ev.preventDefault();
           return;
         }
-        const dx = e.touches[0].clientX - startX;
-        const dy = e.touches[0].clientY - startY;
-        lastDx = dx;
-        if (!locked) {
-          if (Math.abs(dy) > 14 && Math.abs(dy) >= Math.abs(dx)) {
-            tracking = false;
-            reset();
+        const z = zoneBtn.dataset.nbZone;
+        if (z === 'next') flipNotebookPage(1);
+        else if (z === 'prev') flipNotebookPage(-1);
+      });
+    });
+
+    // Keep mobile browsers/WebViews from cancelling an active horizontal touch page turn
+    targetEl.addEventListener(
+      'touchmove',
+      (ev) => {
+        if (pointerType === 'touch' && !gestureEnded && (intent === 'next' || intent === 'prev') && ev.cancelable) {
+          ev.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+
+    targetEl.addEventListener('pointerdown', (e) => {
+      if (nbTurnLock || activePointerId != null) return;
+      if (notebookMenuOpen || notebookIndexOpen || notebookSettingsOpen || $('modal')?.open) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      const zoneEl = e.target?.closest?.('.nb-turn-zone');
+      downZone = zoneEl ? String(zoneEl.dataset.nbZone || '') : '';
+      const editorEl = !downZone ? e.target?.closest?.('textarea, input') : null;
+
+      if (!downZone) {
+        if (
+          e.target?.closest?.(
+            'button, select, a, [contenteditable], .nb-ribbon-bookmark, .nb-page-del-btn, .nb-page-stamp, .nb-pager-center, .nb-overflow-bar, .nb-popover-sheet, .nb-menu-popover, .nb-focus-top'
+          )
+        ) {
+          return;
+        }
+        if (editorEl) {
+          if (e.pointerType !== 'touch') return;
+          if (document.activeElement === editorEl || nbKbOpen) return;
+        }
+        if (hasActiveTextSelection(e.target, true)) return;
+      }
+
+      const nb = byId(activeNotebookId);
+      if (!nb) return;
+      const pagesList = getNotebookPages(nb.id);
+      if (!pagesList.length) return;
+
+      activePointerId = e.pointerId;
+      gestureEnded = false;
+      pointerType = e.pointerType || 'touch';
+      downTarget = e.target || null;
+      startedInEditor = Boolean(editorEl);
+      capturedOnTarget = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      startTime = performance.now();
+      lastX = e.clientX;
+      lastY = e.clientY;
+      lastTime = startTime;
+      velocityPxPerMs = 0;
+      intent = 'pending';
+      curProgress = 0;
+      turnSession = null;
+      bindWinListeners();
+    });
+
+    const handleMove = (e) => {
+      if (gestureEnded || e.pointerId !== activePointerId) return;
+      if (!$('nbReaderWrap') || !stage.isConnected) {
+        gestureEnded = true;
+        resetTracker();
+        return;
+      }
+
+      const now = performance.now();
+      const dt = now - lastTime;
+      if (dt > 4) {
+        const instV = (e.clientX - lastX) / dt;
+        velocityPxPerMs = velocityPxPerMs * 0.45 + instV * 0.55;
+        lastTime = now;
+      }
+      lastX = e.clientX;
+      lastY = e.clientY;
+
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+
+      // Only abort for active text selection BEFORE the turn leaf locks in,
+      // and only when the gesture actually began inside that editor (or on selectable text).
+      if (intent === 'pending' && startedInEditor && hasActiveTextSelection(downTarget, true)) {
+        gestureEnded = true;
+        resetTracker();
+        return;
+      }
+
+      if (intent === 'pending') {
+        const nextIntent = evaluatePageTurnIntent({ dx, dy, pointerType });
+        if (nextIntent === 'vertical') {
+          gestureEnded = true;
+          resetTracker();
+          return;
+        }
+        if (nextIntent === 'pending') return;
+
+        const nb = byId(activeNotebookId);
+        const pagesList = nb ? getNotebookPages(nb.id) : [];
+        if (!nb || !pagesList.length) {
+          gestureEnded = true;
+          resetTracker();
+          return;
+        }
+        if (isCoverTarget) {
+          if (nextIntent !== 'next') {
+            gestureEnded = true;
+            resetTracker();
             return;
           }
-          if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-            locked = true;
+        } else if (nextIntent === 'prev' && activeNotebookPageIndex <= 0) {
+          gestureEnded = true;
+          resetTracker();
+          return;
+        }
+
+        const minThresh = pointerType === 'touch' ? 14 : 6;
+        const threshOffset = nextIntent === 'next' ? -minThresh : minThresh;
+
+        if (isNbReducedMotion()) {
+          intent = nextIntent;
+          deadzoneOffset = threshOffset;
+          suppressNbSwipeClickUntil = Date.now() + 500;
+          return;
+        }
+
+        try {
+          window.getSelection?.()?.removeAllRanges?.();
+        } catch {
+          // ignore
+        }
+
+        let mounted = null;
+        if (isCoverTarget) {
+          mounted = mountLiveNbCoverOpenStage({
+            nb,
+            pagesList,
+            toIdx: 0,
+          });
+        } else {
+          flushActiveNotebookPage(false);
+          const isNewPage = nextIntent === 'next' && activeNotebookPageIndex >= pagesList.length - 1;
+          const targetIdx = nextIntent === 'next' ? activeNotebookPageIndex + 1 : activeNotebookPageIndex - 1;
+          mounted = mountLiveNbTurnStage({
+            nb,
+            pagesList,
+            fromIdx: activeNotebookPageIndex,
+            toIdx: targetIdx,
+            dir: nextIntent,
+            isNewPage,
+          });
+        }
+        if (!mounted) {
+          gestureEnded = true;
+          resetTracker();
+          return;
+        }
+
+        intent = nextIntent;
+        deadzoneOffset = threshOffset;
+        turnSession = mounted;
+        nbTurnLock = true;
+        stage.classList.add('is-grabbing');
+        suppressNbSwipeClickUntil = Date.now() + 450;
+        // Avoid transferring implicit touch pointer capture from child <textarea>
+        // (mobile Chromium emits spurious lostpointercapture when transferring capture).
+        if (pointerType !== 'touch') {
+          try {
+            targetEl.setPointerCapture?.(e.pointerId);
+            capturedOnTarget = true;
+          } catch {
+            capturedOnTarget = false;
           }
         }
-        if (locked) {
-          const w = Math.max(220, stage.getBoundingClientRect().width || 320);
-          const ratio = Math.max(-1, Math.min(1, dx / (w * 0.65)));
-          const angle = ratio * 22;
-          const shift = ratio * 20;
-          const shade = Math.min(0.36, Math.abs(ratio) * 0.36);
-          dragTarget.style.transform = `perspective(2400px) translate3d(${shift}px,0,0) rotateY(${angle}deg)`;
-          if (sheet) sheet.style.setProperty('--nb-drag-shade', shade.toFixed(3));
-        }
-      },
-      { passive: true }
-    );
-
-    const finish = (e) => {
-      if (!tracking) return;
-      tracking = false;
-      const touch = e.changedTouches?.[0];
-      const dx = touch ? touch.clientX - startX : lastDx;
-      const dy = touch ? touch.clientY - startY : 0;
-      if (!hasTextSelection() && Math.abs(dx) >= 52 && Math.abs(dx) > Math.abs(dy) * 1.3) {
-        reset();
-        suppressNbSwipeClickUntil = Date.now() + 380;
-        flipNotebookPage(dx < 0 ? 1 : -1);
-      } else {
-        dragTarget.style.transition = 'transform .42s cubic-bezier(.22,.68,.24,1)';
-        dragTarget.style.transform = 'perspective(2400px) translate3d(0,0,0) rotateY(0deg)';
-        if (sheet) sheet.style.setProperty('--nb-drag-shade', '0');
-        setTimeout(() => {
-          if (!tracking) reset();
-        }, 440);
       }
-      locked = false;
+
+      if (intent === 'next' || intent === 'prev') {
+        const frameW = stage.querySelector('.nb-book-frame')?.getBoundingClientRect().width || 320;
+        const dragSpan = Math.max(190, Math.min(340, frameW * 0.72));
+        const activeDx = intent === 'next' ? -(dx - deadzoneOffset) : dx - deadzoneOffset;
+        curProgress = Math.max(0, Math.min(1, activeDx / dragSpan));
+        if (turnSession) scheduleFramePaint();
+      }
     };
 
-    targetEl.addEventListener('touchend', finish, { passive: true });
-    targetEl.addEventListener(
-      'touchcancel',
-      () => {
-        tracking = false;
-        locked = false;
-        reset();
-      },
-      { passive: true }
-    );
+    const endOrCancel = (e, cancelled) => {
+      if (gestureEnded || e.pointerId !== activePointerId) return;
+      gestureEnded = true;
+
+      if (dragRafId) {
+        cancelAnimationFrame(dragRafId);
+        dragRafId = 0;
+      }
+
+      const nb = byId(activeNotebookId);
+      const localIntent = intent;
+      const localZone = downZone;
+      const localSession = turnSession;
+      const localProgress = curProgress;
+      const nowEnd = performance.now();
+      const idleMs = lastTime ? nowEnd - lastTime : 0;
+      const overallDt = Math.max(16, nowEnd - (startTime || nowEnd));
+      const fallbackV = (e.clientX - startX) / overallDt;
+      const localVelocity =
+        idleMs > 120 ? 0 : Math.abs(velocityPxPerMs) > 0.02 ? velocityPxPerMs : fallbackV;
+      const totalMove = Math.hypot(e.clientX - startX, e.clientY - startY);
+
+      resetTracker();
+
+      if (localSession || localIntent === 'next' || localIntent === 'prev' || totalMove >= 10) {
+        suppressNbSwipeClickUntil = Date.now() + 500;
+      }
+
+      if (!nb) {
+        localSession?.unmount?.();
+        nbTurnLock = false;
+        return;
+      }
+
+      if (cancelled) {
+        if (localSession) {
+          animateNbTurnSession(localSession, {
+            fromProgress: localProgress,
+            toProgress: 0,
+            commitOnFinish: false,
+            nbId: nb.id,
+          });
+        } else {
+          nbTurnLock = false;
+        }
+        return;
+      }
+
+      if (!localSession && (localIntent === 'next' || localIntent === 'prev') && isNbReducedMotion()) {
+        // Reduced motion pointer swipe commit on release
+        if (shouldCommitPageTurn({ progress: localProgress, velocityPxPerMs: localVelocity, dir: localIntent })) {
+          suppressNbSwipeClickUntil = Date.now() + 400;
+          flipNotebookPage(localIntent === 'next' ? 1 : -1);
+        }
+        return;
+      }
+
+      if (!localSession) {
+        // Subtle outer edge click handled cleanly on mouse/pen/touch tap
+        if (localZone && totalMove < 8) {
+          suppressNbSwipeClickUntil = Date.now() + 350;
+          flipNotebookPage(localZone === 'next' ? 1 : -1);
+        }
+        return;
+      }
+
+      const commit = shouldCommitPageTurn({
+        progress: localProgress,
+        velocityPxPerMs: localVelocity,
+        dir: localIntent,
+      });
+
+      animateNbTurnSession(localSession, {
+        fromProgress: localProgress,
+        toProgress: commit ? 1 : 0,
+        commitOnFinish: commit,
+        nbId: nb.id,
+      });
+    };
+
+    targetEl.addEventListener('lostpointercapture', (e) => {
+      if (e.target !== targetEl || !capturedOnTarget) return;
+      if (!gestureEnded && e.pointerId === activePointerId) {
+        endOrCancel(e, true);
+      }
+    });
   };
 
-  wireSwipe(stage, false);
-  wireSwipe(pager, true);
+  if (sheet) {
+    wirePointerTurn(stage);
+    wirePointerTurn(pager);
+  } else if (closedCover) {
+    wirePointerTurn(stage);
+  }
 }
 
-// One-time keyboard arrow navigation when reading a notebook (ignored while typing)
+// One-time keyboard navigation when reading a notebook (ignored while typing)
 if (!window.__nbKeyBound) {
   window.__nbKeyBound = true;
   document.addEventListener('keydown', (e) => {
     if (!activeNotebookId || view !== 'Notes') return;
     if ($('modal')?.open) return;
-    const tag = document.activeElement?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      flipNotebookPage(1);
-    } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      flipNotebookPage(-1);
-    } else if (e.key === 'Escape') {
+    if (e.key === 'Escape') {
       if (notebookMenuOpen || notebookIndexOpen || notebookSettingsOpen) {
         e.preventDefault();
         closeNotebookPopovers();
       }
+      return;
+    }
+    if (notebookViewMode !== 'page') return;
+    if (notebookMenuOpen || notebookIndexOpen || notebookSettingsOpen) return;
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+      e.preventDefault();
+      flipNotebookPage(1);
+    } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      e.preventDefault();
+      flipNotebookPage(-1);
     }
   });
 }

@@ -931,4 +931,113 @@ export function computeShelfReturnTransform(sourceRect, destRect) {
   return { dx, dy, sx, sy };
 }
 
+export function evalCubicBezier(p1x, p1y, p2x, p2y, t) {
+  const xTarget = Math.max(0, Math.min(1, Number(t) || 0));
+  if (xTarget <= 0) return 0;
+  if (xTarget >= 1) return 1;
+
+  const sampleX = (u) => {
+    const inv = 1 - u;
+    return 3 * inv * inv * u * p1x + 3 * inv * u * u * p2x + u * u * u;
+  };
+  const sampleDX = (u) => {
+    const inv = 1 - u;
+    return 3 * inv * inv * p1x + 6 * inv * u * (p2x - p1x) + 3 * u * u * (1 - p2x);
+  };
+  const sampleY = (u) => {
+    const inv = 1 - u;
+    return 3 * inv * inv * u * p1y + 3 * inv * u * u * p2y + u * u * u;
+  };
+
+  let lo = 0;
+  let hi = 1;
+  let u = xTarget;
+  for (let i = 0; i < 6; i++) {
+    const xErr = sampleX(u) - xTarget;
+    if (Math.abs(xErr) < 1e-5) break;
+    if (xErr < 0) lo = u;
+    else hi = u;
+    const dx = sampleDX(u);
+    if (Math.abs(dx) < 1e-5) {
+      u = (lo + hi) * 0.5;
+    } else {
+      const next = u - xErr / dx;
+      u = next > lo && next < hi ? next : (lo + hi) * 0.5;
+    }
+  }
+  if (Math.abs(sampleX(u) - xTarget) >= 1e-4) {
+    for (let i = 0; i < 10; i++) {
+      const x = sampleX(u);
+      if (Math.abs(x - xTarget) < 1e-5) break;
+      if (x < xTarget) lo = u;
+      else hi = u;
+      u = (lo + hi) * 0.5;
+    }
+  }
+  return Math.max(0, Math.min(1, sampleY(u)));
+}
+
+export function evaluatePageTurnIntent({ dx = 0, dy = 0, pointerType = 'touch' } = {}) {
+  const numDx = Number(dx) || 0;
+  const numDy = Number(dy) || 0;
+  const ax = Math.abs(numDx);
+  const ay = Math.abs(numDy);
+  const isTouch = pointerType === 'touch';
+
+  if (isTouch) {
+    if (ay >= 10 && ay >= ax * 1.05) return 'vertical';
+    if (ax >= 14 && ax > ay * 1.35) return numDx < 0 ? 'next' : 'prev';
+    return 'pending';
+  }
+
+  if (ay >= 12 && ay > ax * 1.15) return 'vertical';
+  if (ax >= 6 && ax > ay * 1.1) return numDx < 0 ? 'next' : 'prev';
+  return 'pending';
+}
+
+export function computePageTurnFrame({ dir = 'next', progress = 0 } = {}) {
+  const clamped = Math.max(0, Math.min(1, Number(progress) || 0));
+  const leafP = dir === 'prev' ? 1 - clamped : clamped;
+  const angleDeg = Number((-168 * leafP).toFixed(2));
+  const curveBell = Math.sin(leafP * Math.PI);
+  const liftZPx = Number((curveBell * 14).toFixed(2));
+  const scaleX = Number((1 - curveBell * 0.024).toFixed(4));
+  const frontVisible = angleDeg > -90;
+  const backVisible = angleDeg <= -90;
+  const leafOpacity = leafP <= 0.92 ? 1 : Number(Math.max(0, 1 - (leafP - 0.92) / 0.08).toFixed(3));
+  const frontShade = Number((curveBell * 0.34).toFixed(3));
+  const backShade = Number((curveBell * 0.38).toFixed(3));
+  const edgeLight = Number((curveBell * 0.88).toFixed(3));
+  const underShadowOpacity = Number((Math.max(0, 1 - leafP) * 0.56).toFixed(3));
+  const underShadowShiftPct = Number((-leafP * 38).toFixed(2));
+
+  return {
+    progress: clamped,
+    leafProgress: leafP,
+    angleDeg,
+    liftZPx,
+    scaleX,
+    frontVisible,
+    backVisible,
+    leafOpacity,
+    frontShade,
+    backShade,
+    edgeLight,
+    underShadowOpacity,
+    underShadowShiftPct,
+  };
+}
+
+export function shouldCommitPageTurn({ progress = 0, velocityPxPerMs = 0, dir = 'next' } = {}) {
+  const p = Math.max(0, Math.min(1, Number(progress) || 0));
+  const v = Number(velocityPxPerMs) || 0;
+  if (p >= 0.34) return true;
+  if (p >= 0.1) {
+    if (dir === 'next' && v <= -0.32) return true;
+    if (dir === 'prev' && v >= 0.32) return true;
+  }
+  return false;
+}
+
+
 

@@ -1182,4 +1182,39 @@ test('Library page includes the Notebooks bookshelf while keeping the standalone
   assert.ok(mainJs.includes('rawExisting && isStickyNoteItem(rawExisting)'));
 });
 
+test('Journal swaps character limits (4000 short summary, 20000 details) while keeping habit/history on first box', () => {
+  const sample = createDefaultPlannerState();
+  sample.days['2026-12-31'] = {
+    done: {},
+    water: 0,
+    sleep: null,
+    note: 'a'.repeat(5500),
+    memory: 'b'.repeat(21500),
+    grateful: '',
+    mood: null,
+    care: [],
+  };
+  const bundle = buildSupabaseRecordsFromState(sample, '2026-12-31T12:00:00.000Z');
+  assert.equal(bundle.dailyEntries[0].note.length, 4000);
+  assert.equal(bundle.dailyEntries[0].memory.length, 20000);
+  assert.equal(bundle.journalEntries[0].content.length, 4000);
+  assert.equal(bundle.journalEntries[0].memory.length, 20000);
+
+  const mainJs = fs.readFileSync(path.join(process.cwd(), 'src/main.js'), 'utf8');
+  const journalMatch = mainJs.match(/function journal\(\) \{[\s\S]*?\n\}/);
+  assert.ok(journalMatch, 'Expected journal() in src/main.js');
+  assert.ok(journalMatch[0].includes('rows="2" maxlength="4000"'));
+  assert.ok(journalMatch[0].includes('Short summary'));
+  assert.ok(journalMatch[0].includes("area('memory', 'Details', day.memory, 5)"));
+  assert.ok(journalMatch[0].includes('maxlength="20000"'));
+  assert.ok(mainJs.includes("Boolean(d.note && d.note.trim())"));
+  assert.ok(mainJs.includes('read(k).note || read(k).memory'));
+
+  const schemaSql = fs.readFileSync(path.join(process.cwd(), 'supabase/schema.sql'), 'utf8');
+  assert.ok(schemaSql.includes('char_length(note) <= 4000'));
+  assert.ok(schemaSql.includes('char_length(memory) <= 20000'));
+  assert.ok(schemaSql.includes('char_length(content) <= 4000'));
+});
+
+
 

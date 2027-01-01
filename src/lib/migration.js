@@ -153,8 +153,8 @@ export function buildSupabaseRecordsFromState(state, nowIso = new Date().toISOSt
       });
     }
 
-    const note = clampText(day.note || '', 20000);
-    const memory = clampText(day.memory || '', 4000);
+    const note = clampText(day.note || '', 4000);
+    const memory = clampText(day.memory || '', 20000);
     const gratitude = clampText(day.grateful || '', 4000);
     const affirmation = clampText(day.affirm || '', 500);
     const mood = day.mood != null && Number.isInteger(Number(day.mood)) ? Math.min(4, Math.max(0, Number(day.mood))) : null;

@@ -3431,8 +3431,8 @@ function sleepControl() {
 
 function journal() {
   return `<article class="wide">${title('Daily journal', btn('Print / Save PDF', 'printNote()', 'mini'))}
-    <textarea rows="4" aria-label="Journal" placeholder="One honest line about today…" id="note" oninput="updateJournalNote(value)" onchange="refreshNote()">${esc(day.note)}</textarea>
-    ${area('memory', 'A moment to remember', day.memory, 2).replace('<textarea', '<textarea oninput="setDayField(\'memory\',value)"')}
+    <label>Short summary<textarea rows="2" maxlength="4000" aria-label="Short summary" placeholder="One honest line about today…" id="note" oninput="updateJournalNote(value)" onchange="refreshNote()">${esc(day.note)}</textarea></label>
+    ${area('memory', 'Details', day.memory, 5).replace('<textarea', '<textarea maxlength="20000" placeholder="Write the details of your day…" oninput="setDayField(\'memory\',value)"')}
     <div class="row">${btn('Save journal', 'saveJournalClick()', 'primary')}${btn('History', 'historyList()')}</div></article>`;
 }
 

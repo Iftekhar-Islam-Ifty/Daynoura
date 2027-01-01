@@ -338,10 +338,33 @@ function pushBackState(stateObj) {
   }
 }
 
+let offlineBarTimer = null;
+let offlineBarShownForDisconnect = false;
+
+function scheduleOfflineBarAutoHide(delayMs = 3600) {
+  clearTimeout(offlineBarTimer);
+  offlineBarTimer = setTimeout(() => {
+    const bar = $('offlineBar');
+    if (bar) bar.hidden = true;
+  }, delayMs);
+}
+
 function syncOfflineBar() {
   const bar = $('offlineBar');
   if (!bar) return;
-  bar.hidden = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (!offline) {
+    clearTimeout(offlineBarTimer);
+    offlineBarShownForDisconnect = false;
+    bar.hidden = true;
+    return;
+  }
+  if (offlineBarShownForDisconnect) return;
+  offlineBarShownForDisconnect = true;
+  bar.hidden = false;
+  if (splashDismissed) {
+    scheduleOfflineBarAutoHide(3600);
+  }
 }
 
 async function installPwaApp() {
@@ -576,6 +599,10 @@ function dismissSplash() {
   const wait = Math.max(0, minShow - elapsed);
   setTimeout(() => {
     el.classList.add('is-leaving');
+    const offBar = $('offlineBar');
+    if (offBar && !offBar.hidden) {
+      scheduleOfflineBarAutoHide(3600);
+    }
     setTimeout(() => {
       if (el.parentNode) el.parentNode.removeChild(el);
     }, fadeMs);
@@ -1553,7 +1580,7 @@ async function enterOfflineAccountMode(accountMeta, requestedShortcut = '') {
     ? requestedShortcut
     : (db.launch ? 'Index' : 'Today');
   render();
-  warn('Offline mode — showing your saved account. Changes will sync when you reconnect.');
+  warn('');
 }
 
 async function handleAuthenticatedSession(session) {
@@ -1601,7 +1628,7 @@ async function handleAuthenticatedSession(session) {
       await refreshPendingCount(scope);
     }
   } catch {
-    warn('Working offline — showing your last locally saved planner.');
+    warn('');
   }
 
   db = baseState;
@@ -1627,7 +1654,7 @@ async function handleAuthenticatedSession(session) {
   lastSyncAt = await getMeta(`lastSync:${scope}`);
 
   if (keptOfflineChanges) {
-    warn('Showing your offline edits until cloud sync succeeds.');
+    toast('Offline edits kept locally until sync succeeds');
   }
 
   if (recoveryMode) {

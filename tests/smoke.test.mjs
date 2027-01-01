@@ -1336,4 +1336,10 @@ test('sync.js and main.js wire offline real-account mode with queueOnly writes/d
   assert.ok(mainJs.includes("clearLastAccountMeta();"));
   assert.ok(mainJs.includes("Sign in to sync"));
   assert.ok(mainJs.includes('if (!guestMode && !offlineAccount)'));
+  assert.ok(mainJs.includes('function scheduleOfflineBarAutoHide('));
+  assert.ok(!mainJs.includes('Offline mode — showing your saved account'));
+  assert.ok(!mainJs.includes('Working offline — showing your last locally saved planner'));
+
+  const html = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
+  assert.match(html, /id="offlineBar"[\s\S]*class="offline-dot"[\s\S]*<span>Offline<\/span>/);
 });

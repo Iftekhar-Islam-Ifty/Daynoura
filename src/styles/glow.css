@@ -169,8 +169,8 @@ article{
 .library-page{display:flex;flex-direction:column;gap:16px;max-width:960px;margin:0 auto}
 .sleep-page{display:flex;flex-direction:column;gap:16px;max-width:720px;margin:0 auto}
 #offlineBar{
-  display:flex;align-items:center;gap:8px;
-  padding:8px 14px;margin:0 0 12px;border-radius:14px;
+  display:inline-flex;align-items:center;gap:8px;
+  padding:6px 12px;margin:0 0 10px;border-radius:12px;
   border:1px solid color-mix(in srgb,#d98d2b 38%,transparent);
   background:color-mix(in srgb,#f4b441 14%,var(--card));
   color:var(--ink);font-size:13px;font-weight:500;

@@ -74,10 +74,19 @@ import {
 import { isSupabaseConfigured, supabaseConfigError } from './lib/supabase.js';
 import {
   getMeta,
+  getQueueForScope,
   loadLocalState,
   saveLocalState,
   setMeta,
 } from './lib/idb.js';
+import {
+  clearLastAccountMeta,
+  getGuestModePref,
+  readLastAccountMeta,
+  resolveOfflineBootMode,
+  saveLastAccountMeta,
+  setGuestModePref,
+} from './lib/offlineSession.js';
 import {
   LEGACY_STORAGE_KEY,
   applyDefaultCocoaLightIfUnset,
@@ -89,6 +98,8 @@ import {
 import {
   deleteRemoteItemByClientId,
   deleteRemoteSelfCareLog,
+  enqueueRemoteDelete,
+  enqueueRemoteSelfCareLogDelete,
   enqueueSnapshotSync,
   flushSyncQueue,
   getSyncState,
@@ -373,6 +384,7 @@ try {
 // Auth & sync runtime state
 let currentSession = null;
 let currentUser = null;
+let offlineAccount = null;
 let guestMode = false;
 let authBusy = false;
 let authNotice = '';
@@ -392,12 +404,33 @@ let setupIsFirstRun = false;
 let seenHour = new Date().getHours();
 let lastStamp = Date.now() - 60000;
 
+function activeSyncUserId() {
+  return currentUser?.id || offlineAccount?.id || null;
+}
+
 function currentScope() {
-  return currentUser ? `user:${currentUser.id}` : 'guest';
+  const uid = activeSyncUserId();
+  return uid ? `user:${uid}` : 'guest';
 }
 
 function isProtectedAccessAllowed() {
-  return Boolean(currentUser || guestMode);
+  return Boolean(currentUser || offlineAccount || guestMode);
+}
+
+function queueItemDelete(kind, clientId, scope = currentScope()) {
+  if (currentUser) {
+    deleteRemoteItemByClientId(kind, clientId, currentUser.id, scope).catch(() => {});
+  } else if (offlineAccount) {
+    enqueueRemoteDelete(kind, clientId, offlineAccount.id, scope, { queueOnly: true }).catch(() => {});
+  }
+}
+
+function queueSelfCareDelete(clientId, logDate, scope = currentScope()) {
+  if (currentUser) {
+    deleteRemoteSelfCareLog(clientId, logDate, currentUser.id, scope).catch(() => {});
+  } else if (offlineAccount) {
+    enqueueRemoteSelfCareLogDelete(clientId, logDate, offlineAccount.id, scope, { queueOnly: true }).catch(() => {});
+  }
 }
 
 // ============================================================================
@@ -458,7 +491,7 @@ function save() {
   if (failed) return;
   // Keep legacy GlowPlanner.v2 key updated ONLY in guest/local mode so local data stays compatible
   // without leaking authenticated cloud data into the shared guest key.
-  if (!currentUser) {
+  if (!currentUser && !offlineAccount) {
     try {
       localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(db));
       warn('');
@@ -466,7 +499,9 @@ function save() {
       warn('Local storage full or unavailable. Download a backup before closing.');
     }
   }
-  enqueueSnapshotSync(currentScope(), db, currentUser?.id || null).catch(() => {});
+  enqueueSnapshotSync(currentScope(), db, activeSyncUserId(), {
+    queueOnly: Boolean(offlineAccount && !currentUser),
+  }).catch(() => {});
 }
 
 function syncStatusClass(status) {
@@ -489,6 +524,7 @@ onSyncStatus((next) => {
 
 function formatSyncLabel(st) {
   if (!isOnline()) return 'Offline';
+  if (offlineAccount && !currentUser) return 'Sign in to sync';
   if (!currentUser) return 'Saved locally';
   if (st.status === 'Syncing') return 'Syncing…';
   if (st.status === 'Synced') return 'Synced';
@@ -1071,7 +1107,9 @@ function render() {
       .join('') +
     (currentUser
       ? `<small>Session</small><button type="button" onclick="doLogout()" title="Log out"><span class="nav-ico">${navIcon('Logout', 18)}</span><span class="nav-lbl">Log out</span></button>`
-      : `<small>Cloud sync</small><button type="button" onclick="go('Login')" title="Sign in"><span class="nav-ico">${navIcon('Login', 18)}</span><span class="nav-lbl">Sign in</span></button>`);
+      : offlineAccount
+        ? `<small>Offline account</small><button type="button" onclick="go('Login')" title="Sign in to sync"><span class="nav-ico">${navIcon('Login', 18)}</span><span class="nav-lbl">Sign in to sync</span></button>`
+        : `<small>Cloud sync</small><button type="button" onclick="go('Login')" title="Sign in"><span class="nav-ico">${navIcon('Login', 18)}</span><span class="nav-lbl">Sign in</span></button>`);
 
   const syncText = formatSyncLabel(syncState);
   const syncClass = syncStatusClass(syncText);
@@ -1477,8 +1515,10 @@ async function doResendVerification() {
 
 async function enterGuestMode() {
   guestMode = true;
+  offlineAccount = null;
   currentUser = null;
   currentSession = null;
+  setGuestModePref(true);
   const cached = await loadLocalState('guest');
   const legacy = readLegacyLocalData();
   if (legacy) db = legacy;
@@ -1490,17 +1530,48 @@ async function enterGuestMode() {
   render();
 }
 
+async function enterOfflineAccountMode(accountMeta, requestedShortcut = '') {
+  if (!accountMeta?.id) return;
+  offlineAccount = accountMeta;
+  currentUser = null;
+  currentSession = null;
+  userProfile = null;
+  guestMode = false;
+  const scope = `user:${accountMeta.id}`;
+  const cached = await loadLocalState(scope);
+  db = cached?.data && validatePlannerData(cached.data) ? cached.data : createDefaultPlannerState();
+  if (!String(db.name || '').trim() && accountMeta.displayName) {
+    db.name = String(accountMeta.displayName).slice(0, 64);
+  }
+  const userMetaChosen = (await getMeta(`themeChosen:${accountMeta.id}`)) === '1';
+  applyDefaultCocoaLightIfUnset(db, hasBrowserThemeChosen() || userMetaChosen);
+  lastSyncAt = await getMeta(`lastSync:${scope}`);
+  await refreshPendingCount(scope);
+  syncState = { ...syncState, status: isOnline() ? 'Saved locally' : 'Offline' };
+  runTrashAutoPurge(true);
+  view = requestedShortcut && !PUBLIC_VIEWS.has(requestedShortcut)
+    ? requestedShortcut
+    : (db.launch ? 'Index' : 'Today');
+  render();
+  warn('Offline mode — showing your saved account. Changes will sync when you reconnect.');
+}
+
 async function handleAuthenticatedSession(session) {
   currentSession = session;
   currentUser = session?.user || null;
+  offlineAccount = null;
   guestMode = false;
+  setGuestModePref(false);
   if (!currentUser) return;
+
+  saveLastAccountMeta(currentUser, db.name || '');
 
   const scope = `user:${currentUser.id}`;
   const localRec = await loadLocalState(scope);
   let baseState = localRec?.data && validatePlannerData(localRec.data) ? localRec.data : createDefaultPlannerState();
   let hasRemoteData = false;
   let remoteSettings = null;
+  let keptOfflineChanges = false;
 
   if (splashDismissed && $('page')) {
     $('page').innerHTML = dawnLoaderHtml();
@@ -1508,18 +1579,26 @@ async function handleAuthenticatedSession(session) {
 
   try {
     userProfile = await fetchOwnProfile(currentUser.id);
+    saveLastAccountMeta(currentUser, userProfile?.display_name || baseState.name || '');
     if (isOnline()) {
-      const pulled = await pullFullStateFromSupabase(currentUser.id, baseState, localRec?.updatedAt || null);
-      hasRemoteData = Boolean(pulled.hasRemoteData);
-      remoteSettings = pulled.remoteSettings || null;
-      if (pulled.state && validatePlannerData(pulled.state)) {
-        baseState = pulled.state;
-        await saveLocalState(scope, baseState, pulled.remoteUpdatedAt || new Date().toISOString());
+      // Flush pending offline writes BEFORE pulling remote state so offline edits are never overwritten.
+      const pendingBeforePull = await getQueueForScope(scope);
+      if (pendingBeforePull.length > 0 && localRec?.data && validatePlannerData(localRec.data)) {
+        await flushSyncQueue(scope, currentUser.id, () => baseState);
+      }
+      const pendingAfterFlush = await getQueueForScope(scope);
+      if (pendingAfterFlush.length === 0) {
+        const pulled = await pullFullStateFromSupabase(currentUser.id, baseState, localRec?.updatedAt || null);
+        hasRemoteData = Boolean(pulled.hasRemoteData);
+        remoteSettings = pulled.remoteSettings || null;
+        if (pulled.state && validatePlannerData(pulled.state)) {
+          baseState = pulled.state;
+          await saveLocalState(scope, baseState, pulled.remoteUpdatedAt || new Date().toISOString());
+        }
+      } else {
+        keptOfflineChanges = true;
       }
       await refreshPendingCount(scope);
-      if (syncState.pendingCount > 0) {
-        flushSyncQueue(scope, currentUser.id, () => db).catch(() => {});
-      }
     }
   } catch {
     warn('Working offline — showing your last locally saved planner.');
@@ -1544,7 +1623,12 @@ async function handleAuthenticatedSession(session) {
     const resolvedName = pendingName || greetingName();
     if (resolvedName) db.name = String(resolvedName).slice(0, 64);
   }
+  saveLastAccountMeta(currentUser, userProfile?.display_name || db.name || '');
   lastSyncAt = await getMeta(`lastSync:${scope}`);
+
+  if (keptOfflineChanges) {
+    warn('Showing your offline edits until cloud sync succeeds.');
+  }
 
   if (recoveryMode) {
     view = 'ResetPassword';
@@ -1573,15 +1657,26 @@ async function handleAuthenticatedSession(session) {
 async function doLogout() {
   const confirmed = await askConfirm('Log out', 'Are you sure you want to log out of your Daynoura account?', 'Log out');
   if (!confirmed) return;
-  await signOutAccount();
+  if (currentUser && isOnline()) {
+    try {
+      await signOutAccount();
+    } catch {
+      // Proceed with local sign-out even if network call fails
+    }
+  }
   currentSession = null;
   currentUser = null;
+  offlineAccount = null;
   userProfile = null;
   guestMode = false;
+  clearLastAccountMeta();
+  setGuestModePref(false);
   db = createDefaultPlannerState();
   day = null;
+  lastSyncAt = null;
   authNotice = '';
   authError = '';
+  warn('');
   view = 'Landing';
   render();
   toast('Logged out');
@@ -1689,6 +1784,36 @@ function accountPage() {
   const tz = userProfile?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const displayName = userProfile?.display_name || db.name || String(currentUser?.user_metadata?.display_name || '').trim().slice(0, 64);
   const syncText = `${formatSyncLabel(syncState)}${syncState.pendingCount ? ` (${syncState.pendingCount} pending)` : ''}`;
+
+  if (!currentUser && offlineAccount) {
+    const offlineEmail = offlineAccount.email || '';
+    const offlineName = offlineAccount.displayName || db.name || '';
+    return `
+      <div class="two">
+        <article>
+          ${title('Offline account')}
+          <p><small>Saved account on this device</small><br><strong>${esc(offlineEmail || offlineName || 'Signed-in account')}</strong></p>
+          <p class="dim">${isOnline()
+            ? 'Your session needs to reconnect before syncing changes to the cloud.'
+            : 'You are currently offline. Your changes are saved safely on this device and will sync when you reconnect.'}</p>
+          <div class="flex" style="margin-top:12px">
+            ${btn('Sign in to sync', "go('Login')", 'primary')}
+            ${btn('Export backup', 'backup()')}
+            ${btn('Log out', 'doLogout()')}
+          </div>
+        </article>
+        <article>
+          ${title('Sync')}
+          <p><strong id="accountSyncText">${esc(syncText)}</strong></p>
+          ${lastSyncAt ? `<small>Last synced: ${esc(new Date(lastSyncAt).toLocaleString())}</small>` : ''}
+          <div class="flex" style="margin-top:12px">
+            ${btn('View conflicts', 'openConflicts()')}
+            ${btn('Privacy Policy', 'openPrivacy()', 'mini')}
+            ${btn('Terms of Service', 'openTerms()', 'mini')}
+          </div>
+        </article>
+      </div>`;
+  }
 
   if (!currentUser) {
     return `
@@ -1890,8 +2015,11 @@ function openDeleteAccountModal() {
     }
     currentUser = null;
     currentSession = null;
+    offlineAccount = null;
     userProfile = null;
     guestMode = false;
+    clearLastAccountMeta();
+    setGuestModePref(false);
     db = createDefaultPlannerState();
     view = 'Landing';
     render();
@@ -2075,8 +2203,8 @@ function toggle(rawId) {
   if (x.kind === 'Self care') {
     const removing = day.care.includes(id);
     day.care = removing ? day.care.filter((i) => i !== id) : [...day.care, id];
-    if (removing && currentUser) {
-      deleteRemoteSelfCareLog(id, date, currentUser.id, currentScope()).catch(() => {});
+    if (removing && activeSyncUserId()) {
+      queueSelfCareDelete(id, date, currentScope());
     }
   } else {
     x.checked = !x.checked;
@@ -3003,8 +3131,8 @@ function toggleMedicine(rawId) {
       document.querySelectorAll('.med-stage.is-burst').forEach((el) => el.classList.remove('is-burst'));
     }, 1700);
     toast(`+10 XP · ${x.name} taken!`);
-  } else if (currentUser) {
-    deleteRemoteSelfCareLog(id, date, currentUser.id, currentScope()).catch(() => {});
+  } else if (activeSyncUserId()) {
+    queueSelfCareDelete(id, date, currentScope());
   }
   commit();
 }
@@ -4806,7 +4934,7 @@ async function deleteCurrentNotebookPage() {
         }
         if (snapshotId) {
           db.items = db.items.filter((x) => x.id !== snapshotId);
-          if (currentUser) deleteRemoteItemByClientId('Notebook', snapshotId, currentUser.id, currentScope()).catch(() => {});
+          queueItemDelete('Notebook', snapshotId, currentScope());
         }
         commit();
         toast('Page 1 restored');
@@ -7589,10 +7717,10 @@ function runTrashAutoPurge(shouldSave = true) {
   const { kept, purged } = purgeExpiredTrash(db.items || [], Date.now());
   if (!purged.length) return 0;
   db.items = kept;
-  if (currentUser) {
+  if (activeSyncUserId()) {
     const scope = currentScope();
     for (const item of purged) {
-      deleteRemoteItemByClientId(item.kind, item.id, currentUser.id, scope).catch(() => {});
+      queueItemDelete(item.kind, item.id, scope);
     }
   }
   if (shouldSave) save();
@@ -7736,10 +7864,10 @@ async function permanentlyDeleteTrashItem(rawId) {
   const targets = db.items.filter((x) => delSet.has(x.id));
   db.items = db.items.filter((x) => !delSet.has(x.id));
   commit();
-  if (currentUser) {
+  if (activeSyncUserId()) {
     const scope = currentScope();
     for (const t of targets) {
-      deleteRemoteItemByClientId(t.kind, t.id, currentUser.id, scope).catch(() => {});
+      queueItemDelete(t.kind, t.id, scope);
     }
   }
   toast('Deleted permanently');
@@ -7757,10 +7885,10 @@ async function emptyTrash() {
   if (!ok) return;
   db.items = db.items.filter(isActiveItem);
   commit();
-  if (currentUser) {
+  if (activeSyncUserId()) {
     const scope = currentScope();
     for (const t of deleted) {
-      deleteRemoteItemByClientId(t.kind, t.id, currentUser.id, scope).catch(() => {});
+      queueItemDelete(t.kind, t.id, scope);
     }
   }
   toast('Recently Deleted emptied');
@@ -9147,14 +9275,40 @@ window.addEventListener('popstate', (e) => {
   }
 });
 
-window.addEventListener('online', () => {
+window.addEventListener('online', async () => {
   syncOfflineBar();
   if (currentUser) {
     flushSyncQueue(currentScope(), currentUser.id, () => db).catch(() => {});
-  } else {
+    return;
+  }
+  if (offlineAccount) {
+    try {
+      const session = isSupabaseConfigured ? await getCurrentSession() : null;
+      if (session?.user?.id === offlineAccount.id) {
+        warn('');
+        await handleAuthenticatedSession(session);
+        toast('Back online — syncing your changes');
+        return;
+      }
+    } catch {
+      // Keep offline account active until session can be restored
+    }
     syncState = { ...syncState, status: 'Saved locally' };
     const pill = $('syncPill');
-    if (pill) pill.textContent = formatSyncLabel(syncState);
+    if (pill) {
+      const label = formatSyncLabel(syncState);
+      pill.textContent = label;
+      pill.className = syncStatusClass(label);
+    }
+    if (view === 'Account') render();
+    return;
+  }
+  syncState = { ...syncState, status: 'Saved locally' };
+  const pill = $('syncPill');
+  if (pill) {
+    const label = formatSyncLabel(syncState);
+    pill.textContent = label;
+    pill.className = syncStatusClass(label);
   }
 });
 
@@ -9171,6 +9325,23 @@ window.addEventListener('offline', () => {
 // ============================================================================
 // Bootstrap
 // ============================================================================
+async function getCurrentSessionSafe(timeoutMs) {
+  let timer;
+  try {
+    const result = await Promise.race([
+      getCurrentSession().then((session) => ({ session, failed: false })),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Session lookup timeout')), timeoutMs);
+      }),
+    ]);
+    return result;
+  } catch {
+    return { session: null, failed: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function bootstrap() {
   const splashFailsafe = setTimeout(dismissSplash, 5500);
   try {
@@ -9186,6 +9357,9 @@ async function bootstrap() {
     } catch {
       requestedShortcut = '';
     }
+
+    const lastAccount = readLastAccountMeta();
+    const guestPref = getGuestModePref();
 
     // Load guest theme preference immediately so the landing page feels warm & personalized
     const legacy = readLegacyLocalData();
@@ -9204,12 +9378,14 @@ async function bootstrap() {
       recoveryMode = true;
     }
 
+    let session = null;
+    let sessionLookupFailed = false;
     if (isSupabaseConfigured) {
-      subscribeAuthChanges(async (event, session) => {
+      subscribeAuthChanges(async (event, nextSession) => {
         if (event === 'PASSWORD_RECOVERY') {
           recoveryMode = true;
-          currentSession = session;
-          currentUser = session?.user || null;
+          currentSession = nextSession;
+          currentUser = nextSession?.user || null;
           view = 'ResetPassword';
           render();
           return;
@@ -9218,7 +9394,7 @@ async function bootstrap() {
           currentSession = null;
           currentUser = null;
           userProfile = null;
-          if (!guestMode) {
+          if (!guestMode && !offlineAccount) {
             db = createDefaultPlannerState();
             view = 'Landing';
             render();
@@ -9226,18 +9402,42 @@ async function bootstrap() {
         }
       });
 
-      const session = await getCurrentSession();
-      clearSensitiveUrlState();
-      if (session) {
-        await handleAuthenticatedSession(session);
-        if (requestedShortcut && !PUBLIC_VIEWS.has(view)) {
-          view = requestedShortcut;
-          render();
-        }
+      if (isOnline()) {
+        const res = await getCurrentSessionSafe(4500);
+        session = res.session;
+        sessionLookupFailed = res.failed;
       } else {
-        view = recoveryMode ? 'ResetPassword' : 'Landing';
+        sessionLookupFailed = true;
+      }
+      clearSensitiveUrlState();
+    }
+
+    const bootMode = resolveOfflineBootMode({
+      online: isOnline(),
+      hasSession: Boolean(session),
+      sessionLookupFailed,
+      lastAccount,
+      guestPref,
+      hasRecovery: recoveryMode,
+    });
+
+    if (bootMode === 'session' && session) {
+      await handleAuthenticatedSession(session);
+      if (requestedShortcut && !PUBLIC_VIEWS.has(view)) {
+        view = requestedShortcut;
         render();
       }
+    } else if (bootMode === 'offline-account' && lastAccount) {
+      await enterOfflineAccountMode(lastAccount, requestedShortcut);
+    } else if (bootMode === 'guest') {
+      await enterGuestMode();
+      if (requestedShortcut && !PUBLIC_VIEWS.has(view)) {
+        view = requestedShortcut;
+        render();
+      }
+    } else if (bootMode === 'recovery') {
+      view = 'ResetPassword';
+      render();
     } else {
       view = 'Landing';
       render();

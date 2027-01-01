@@ -15,6 +15,17 @@ import {
   validatePlannerData,
 } from '../src/lib/security.js';
 import {
+  GUEST_MODE_KEY,
+  LAST_ACCOUNT_KEY,
+  clearLastAccountMeta,
+  getGuestModePref,
+  readLastAccountMeta,
+  resolveOfflineBootMode,
+  saveLastAccountMeta,
+  setGuestModePref,
+  validateOfflineAccount,
+} from '../src/lib/offlineSession.js';
+import {
   DAY_MS,
   TRASH_RETENTION_DAYS,
   buildTrashCountSummary,
@@ -1216,5 +1227,112 @@ test('Journal swaps character limits (4000 short summary, 20000 details) while k
   assert.ok(schemaSql.includes('char_length(content) <= 4000'));
 });
 
+test('offlineSession stores only non-secret account metadata and resolves all boot modes safely', () => {
+  const map = new Map();
+  const memStorage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+  };
 
+  assert.equal(validateOfflineAccount({ id: 'bad id with spaces!' }), null);
+  assert.equal(validateOfflineAccount(null), null);
 
+  setGuestModePref(true, memStorage);
+  assert.equal(getGuestModePref(memStorage), true);
+
+  const saved = saveLastAccountMeta(
+    {
+      id: 'user_abc-123',
+      email: 'nina@example.com',
+      access_token: 'SECRET_SHOULD_NOT_BE_STORED',
+      refresh_token: 'REFRESH_SHOULD_NOT_BE_STORED',
+      password: 'PASSWORD_SHOULD_NOT_BE_STORED',
+      user_metadata: { display_name: 'Nina' },
+    },
+    '',
+    memStorage,
+    '2026-12-31T10:00:00.000Z'
+  );
+  assert.deepEqual(saved, {
+    id: 'user_abc-123',
+    email: 'nina@example.com',
+    displayName: 'Nina',
+    savedAt: '2026-12-31T10:00:00.000Z',
+  });
+  const rawStored = map.get(LAST_ACCOUNT_KEY);
+  assert.ok(rawStored && !rawStored.includes('SECRET_SHOULD_NOT_BE_STORED'));
+  assert.ok(!rawStored.includes('REFRESH_SHOULD_NOT_BE_STORED'));
+  assert.ok(!rawStored.includes('PASSWORD_SHOULD_NOT_BE_STORED'));
+  assert.equal(getGuestModePref(memStorage), false, 'Saving real account clears guest preference');
+  assert.equal(map.has(GUEST_MODE_KEY), false);
+
+  const loaded = readLastAccountMeta(memStorage);
+  assert.deepEqual(loaded, saved);
+
+  // Boot resolution matrix
+  assert.equal(
+    resolveOfflineBootMode({ online: false, hasSession: false, sessionLookupFailed: false, lastAccount: loaded, guestPref: false, hasRecovery: true }),
+    'recovery'
+  );
+  assert.equal(
+    resolveOfflineBootMode({ online: true, hasSession: true, sessionLookupFailed: false, lastAccount: loaded, guestPref: true }),
+    'session'
+  );
+  assert.equal(
+    resolveOfflineBootMode({ online: false, hasSession: false, sessionLookupFailed: false, lastAccount: loaded, guestPref: false }),
+    'offline-account'
+  );
+  assert.equal(
+    resolveOfflineBootMode({ online: true, hasSession: false, sessionLookupFailed: true, lastAccount: loaded, guestPref: false }),
+    'offline-account'
+  );
+  // Online clean null session (e.g. revoked or signed out) must return to landing instead of auto-opening cached account
+  assert.equal(
+    resolveOfflineBootMode({ online: true, hasSession: false, sessionLookupFailed: false, lastAccount: loaded, guestPref: false }),
+    'landing'
+  );
+  assert.equal(
+    resolveOfflineBootMode({ online: false, hasSession: false, sessionLookupFailed: true, lastAccount: null, guestPref: true }),
+    'guest'
+  );
+  assert.equal(
+    resolveOfflineBootMode({ online: false, hasSession: false, sessionLookupFailed: true, lastAccount: null, guestPref: false }),
+    'landing'
+  );
+
+  clearLastAccountMeta(memStorage);
+  assert.equal(readLastAccountMeta(memStorage), null);
+});
+
+test('Service worker precaches build assets placeholder with Promise.allSettled and Vite injects dist/assets', () => {
+  const sw = fs.readFileSync(path.join(process.cwd(), 'public', 'sw.js'), 'utf8');
+  assert.match(sw, /const BUILD_ASSETS = \[\];/);
+  assert.match(sw, /\.\.\.BUILD_ASSETS/);
+  assert.match(sw, /Promise\.allSettled\(/);
+
+  const viteCfg = fs.readFileSync(path.join(process.cwd(), 'vite.config.js'), 'utf8');
+  assert.match(viteCfg, /daynouraSwPrecachePlugin/);
+  assert.match(viteCfg, /BUILD_ASSETS/);
+  assert.match(viteCfg, /daynoura-shell-v8-/);
+});
+
+test('sync.js and main.js wire offline real-account mode with queueOnly writes/deletes and flush-before-pull', () => {
+  const syncJs = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'sync.js'), 'utf8');
+  assert.match(syncJs, /const \{ queueOnly = false \} = options \|\| \{\};/);
+  assert.match(syncJs, /if \(queueOnly \|\| !isOnline\(\)\)/);
+  assert.match(syncJs, /if \(!queueOnly && isOnline\(\) && supabase && isSupabaseConfigured\)/);
+
+  const mainJs = fs.readFileSync(path.join(process.cwd(), 'src', 'main.js'), 'utf8');
+  assert.ok(mainJs.includes('function activeSyncUserId()'));
+  assert.ok(mainJs.includes('function queueItemDelete('));
+  assert.ok(mainJs.includes('function queueSelfCareDelete('));
+  assert.ok(mainJs.includes('async function enterOfflineAccountMode('));
+  assert.ok(mainJs.includes('if (!currentUser && !offlineAccount)'));
+  assert.ok(mainJs.includes('queueOnly: Boolean(offlineAccount && !currentUser)'));
+  assert.ok(mainJs.includes('const pendingBeforePull = await getQueueForScope(scope);'));
+  assert.ok(mainJs.includes('resolveOfflineBootMode({'));
+  assert.ok(mainJs.includes("clearLastAccountMeta();"));
+  assert.ok(mainJs.includes("Sign in to sync"));
+  assert.ok(mainJs.includes('if (!guestMode && !offlineAccount)'));
+});

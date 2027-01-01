@@ -65,7 +65,8 @@ export async function refreshPendingCount(scope) {
 const latestStateByScope = new Map();
 let supportsDeletedAtColumn = true;
 
-export async function enqueueSnapshotSync(scope, state, userId) {
+export async function enqueueSnapshotSync(scope, state, userId, options = {}) {
+  const { queueOnly = false } = options || {};
   const updatedAt = new Date().toISOString();
   latestStateByScope.set(scope, state);
   await saveLocalState(scope, state, updatedAt);
@@ -88,8 +89,8 @@ export async function enqueueSnapshotSync(scope, state, userId) {
   await putQueueItem(queueItem);
   pendingCount = (await getQueueForScope(scope)).length;
 
-  if (!isOnline()) {
-    setStatus('Offline');
+  if (queueOnly || !isOnline()) {
+    setStatus(queueOnly && isOnline() ? 'Saved locally' : 'Offline');
     return;
   }
 
@@ -179,8 +180,9 @@ const ITEM_TABLE_BY_KIND = {
   Library: 'library_books',
 };
 
-export async function enqueueRemoteDelete(kind, clientId, userId, scope = null) {
+export async function enqueueRemoteDelete(kind, clientId, userId, scope = null, options = {}) {
   if (!userId || !clientId) return;
+  const { queueOnly = false } = options || {};
   const resolvedScope = scope || `user:${userId}`;
   const table = ITEM_TABLE_BY_KIND[kind] || 'planner_items';
   await putQueueItem({
@@ -196,13 +198,14 @@ export async function enqueueRemoteDelete(kind, clientId, userId, scope = null) 
   });
   pendingCount = (await getQueueForScope(resolvedScope)).length;
   emit();
-  if (isOnline() && supabase && isSupabaseConfigured) {
+  if (!queueOnly && isOnline() && supabase && isSupabaseConfigured) {
     flushSyncQueue(resolvedScope, userId, () => latestStateByScope.get(resolvedScope)).catch(() => {});
   }
 }
 
-export async function enqueueRemoteSelfCareLogDelete(clientId, logDate, userId, scope = null) {
+export async function enqueueRemoteSelfCareLogDelete(clientId, logDate, userId, scope = null, options = {}) {
   if (!userId || !clientId || !logDate) return;
+  const { queueOnly = false } = options || {};
   const resolvedScope = scope || `user:${userId}`;
   await putQueueItem({
     id: `${resolvedScope}:delsc:${clientId}:${logDate}`,
@@ -217,7 +220,7 @@ export async function enqueueRemoteSelfCareLogDelete(clientId, logDate, userId, 
   });
   pendingCount = (await getQueueForScope(resolvedScope)).length;
   emit();
-  if (isOnline() && supabase && isSupabaseConfigured) {
+  if (!queueOnly && isOnline() && supabase && isSupabaseConfigured) {
     flushSyncQueue(resolvedScope, userId, () => latestStateByScope.get(resolvedScope)).catch(() => {});
   }
 }

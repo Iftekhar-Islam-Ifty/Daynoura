@@ -2,8 +2,11 @@
 // Caches ONLY static same-origin shell assets and public Google Fonts.
 // NEVER caches Supabase auth tokens, API calls, passwords, or private user data.
 
-const CACHE_NAME = 'daynoura-shell-v7';
+const CACHE_NAME = 'daynoura-shell-v8';
 const FONT_CACHE = 'daynoura-fonts-v1';
+
+// Populated automatically during `vite build` with hashed JS/CSS/font assets in dist/assets/.
+const BUILD_ASSETS = [];
 
 const PRECACHE_URLS = [
   '/',
@@ -14,13 +17,19 @@ const PRECACHE_URLS = [
   '/icons/daynoura-192.png',
   '/icons/daynoura-512.png',
   '/apple-touch-icon.png',
+  ...BUILD_ASSETS,
 ];
 
 const REVALIDATE_ICON_OR_MANIFEST_RE = /^\/(manifest\.webmanifest|icon\.svg|favicon\.ico|apple-touch-icon\.png|icons\/.*)$/;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS)).catch(() => {})
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.allSettled(PRECACHE_URLS.map((u) => cache.add(new Request(u, { cache: 'reload' }))))
+      )
+      .catch(() => {})
   );
   self.skipWaiting();
 });

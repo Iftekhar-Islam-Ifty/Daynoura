@@ -9449,3 +9449,34 @@ async function bootstrap() {
 }
 
 bootstrap();
+
+// In Vite dev mode (no BUILD_ASSETS manifest), once the SW claims the first visit,
+// warm same-origin module URLs through the SW so going offline immediately still boots cleanly.
+if (import.meta.env?.DEV && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  let warmed = false;
+  const warmDevModulesForOffline = () => {
+    if (warmed || !navigator.serviceWorker.controller || navigator.onLine === false) return;
+    warmed = true;
+    try {
+      const origin = window.location.origin;
+      const urls = new Set();
+      for (const entry of performance.getEntriesByType('resource')) {
+        if (typeof entry.name === 'string' && entry.name.startsWith(origin)) {
+          const u = new URL(entry.name);
+          if (u.pathname !== '/sw.js' && !u.pathname.startsWith('/.well-known/')) {
+            urls.add(u.pathname + u.search);
+          }
+        }
+      }
+      for (const u of urls) {
+        fetch(u, { cache: 'force-cache' }).catch(() => {});
+      }
+    } catch {
+      // Ignore warm-up errors
+    }
+  };
+  navigator.serviceWorker.addEventListener('controllerchange', warmDevModulesForOffline, { once: true });
+  navigator.serviceWorker.ready.then(() => {
+    setTimeout(warmDevModulesForOffline, 250);
+  }).catch(() => {});
+}

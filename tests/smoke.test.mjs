@@ -1310,11 +1310,12 @@ test('Service worker precaches build assets placeholder with Promise.allSettled 
   assert.match(sw, /const BUILD_ASSETS = \[\];/);
   assert.match(sw, /\.\.\.BUILD_ASSETS/);
   assert.match(sw, /Promise\.allSettled\(/);
+  assert.match(sw, /const copy = resp\.clone\(\);/);
 
   const viteCfg = fs.readFileSync(path.join(process.cwd(), 'vite.config.js'), 'utf8');
   assert.match(viteCfg, /daynouraSwPrecachePlugin/);
   assert.match(viteCfg, /BUILD_ASSETS/);
-  assert.match(viteCfg, /daynoura-shell-v8-/);
+  assert.match(viteCfg, /daynoura-shell-v9-/);
 });
 
 test('sync.js and main.js wire offline real-account mode with queueOnly writes/deletes and flush-before-pull', () => {

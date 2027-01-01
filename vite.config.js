@@ -33,7 +33,7 @@ function daynouraSwPrecachePlugin() {
       let swCode = fs.readFileSync(swPath, 'utf8');
       swCode = swCode.replace(
         /const CACHE_NAME = 'daynoura-shell-v\d+';/,
-        `const CACHE_NAME = 'daynoura-shell-v8-${hash}';`
+        `const CACHE_NAME = 'daynoura-shell-v9-${hash}';`
       );
       swCode = swCode.replace(
         'const BUILD_ASSETS = [];',
@@ -45,7 +45,7 @@ function daynouraSwPrecachePlugin() {
 }
 
 export default defineConfig({
-  base: './',
+  base: '/',
   plugins: [daynouraSwPrecachePlugin()],
   server: {
     host: '0.0.0.0',

@@ -2,7 +2,7 @@
 // Caches ONLY static same-origin shell assets and public Google Fonts.
 // NEVER caches Supabase auth tokens, API calls, passwords, or private user data.
 
-const CACHE_NAME = 'daynoura-shell-v8';
+const CACHE_NAME = 'daynoura-shell-v9';
 const FONT_CACHE = 'daynoura-fonts-v1';
 
 // Populated automatically during `vite build` with hashed JS/CSS/font assets in dist/assets/.
@@ -22,6 +22,22 @@ const PRECACHE_URLS = [
 
 const REVALIDATE_ICON_OR_MANIFEST_RE = /^\/(manifest\.webmanifest|icon\.svg|favicon\.ico|apple-touch-icon\.png|icons\/.*)$/;
 
+function cacheResponse(event, cacheName, req, resp) {
+  if (!resp || !resp.ok || (resp.type !== 'basic' && resp.type !== 'cors')) return;
+  try {
+    const copy = resp.clone();
+    const write = caches
+      .open(cacheName)
+      .then((cache) => cache.put(req, copy))
+      .catch(() => {});
+    if (event && typeof event.waitUntil === 'function') {
+      event.waitUntil(write);
+    }
+  } catch {
+    // Ignore clone/cache errors
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
@@ -40,8 +56,8 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) => Promise.all(keys.filter((k) => !keep.has(k)).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
@@ -54,16 +70,17 @@ self.addEventListener('fetch', (event) => {
   if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com') {
     event.respondWith(
       caches.open(FONT_CACHE).then((cache) =>
-        cache.match(req).then((cached) => {
+        cache.match(req, { ignoreVary: true }).then((cached) => {
           if (cached) return cached;
           return fetch(req)
             .then((resp) => {
               if (resp && (resp.ok || resp.type === 'opaque')) {
-                cache.put(req, resp.clone()).catch(() => {});
+                const copy = resp.clone();
+                event.waitUntil(cache.put(req, copy).catch(() => {}));
               }
               return resp;
             })
-            .catch(() => cached);
+            .catch(() => cached || Response.error());
         })
       )
     );
@@ -81,43 +98,52 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req, { cache: 'no-cache' })
         .then((resp) => {
-          if (resp && resp.ok && resp.type === 'basic') {
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, resp.clone())).catch(() => {});
-          }
+          cacheResponse(event, CACHE_NAME, req, resp);
           return resp;
         })
-        .catch(() => caches.match(req))
+        .catch(() => caches.match(req, { ignoreVary: true }).then((c) => c || Response.error()))
     );
     return;
   }
 
-  // Network-first for HTML navigations so users get instant updates
+  // Network-first for HTML navigations so users get instant updates, with complete SPA offline fallback
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req)
         .then((resp) => {
-          if (resp && resp.ok && resp.type === 'basic') {
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, resp.clone())).catch(() => {});
-          }
+          cacheResponse(event, CACHE_NAME, req, resp);
           return resp;
         })
-        .catch(() => caches.match(req).then((c) => c || caches.match('/index.html')))
+        .catch(async () => {
+          const exact = await caches.match(req, { ignoreVary: true });
+          if (exact) return exact;
+          const noSearch = await caches.match(req, { ignoreSearch: true, ignoreVary: true });
+          if (noSearch) return noSearch;
+          return (
+            (await caches.match('/', { ignoreVary: true })) ||
+            (await caches.match('/index.html', { ignoreVary: true })) ||
+            Response.error()
+          );
+        })
     );
     return;
   }
 
-  // Stale-while-revalidate for static same-origin shell assets
+  // Stale-while-revalidate for static same-origin shell assets (JS, CSS, modules, images)
   event.respondWith(
-    caches.match(req).then((cached) => {
+    caches.match(req, { ignoreVary: true }).then((cached) => {
       const networkFetch = fetch(req)
         .then((resp) => {
-          if (resp && resp.ok && resp.type === 'basic') {
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, resp.clone())).catch(() => {});
-          }
+          cacheResponse(event, CACHE_NAME, req, resp);
           return resp;
         })
-        .catch(() => cached);
-      return cached || networkFetch;
+        .catch(() => cached || Response.error());
+
+      if (cached) {
+        event.waitUntil(networkFetch.catch(() => {}));
+        return cached;
+      }
+      return networkFetch;
     })
   );
 });
